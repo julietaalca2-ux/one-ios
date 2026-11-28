@@ -825,7 +825,7 @@
   else init();
 })();
 
-/* ONE iOS: la lupa de la sala abre YouTube dentro de la app */
+/* ONE iOS: puente con la ventana de YouTube de la app (se usa desde el selector de fuentes de la lupa) */
 (function () {
   'use strict';
 
@@ -844,24 +844,12 @@
     } catch (e) {}
   };
 
-  function install() {
-    try {
-      var orig = window.toggleRoomMusicSearch;
-      if (typeof orig !== 'function' || orig.__oneWrapped) return;
-      var wrapped = function (force) {
-        var willOpen = (typeof force === 'boolean') ? force : !appState.musicSearchOpen;
-        var b = bridge();
-        if (YT_SEARCH_WEB && willOpen && b) {
-          try { b.postMessage({ action: 'open' }); return; } catch (e) {}
-        }
-        return orig.apply(this, arguments);
-      };
-      wrapped.__oneWrapped = true;
-      window.toggleRoomMusicSearch = wrapped;
-    } catch (e) {}
-  }
-
-  install();
+  // Abre la ventana de YouTube de la app (con la búsqueda ya escrita). Devuelve false si no hay puente.
+  window.__oneOpenYtSheet = function (q) {
+    var b = bridge();
+    if (!YT_SEARCH_WEB || !b) return false;
+    try { b.postMessage({ action: 'open', q: q || '' }); return true; } catch (e) { return false; }
+  };
 })();
 
 /* ONE iOS: en Mi Perfil, engranaje moderno de Configuración (Centro de cuentas, versión y créditos) en lugar de Avisos y + Sala */
@@ -1557,6 +1545,11 @@
     var q = (inp && inp.value || '').trim();
     var crLink = parseCR(q);
     if (crLink || source === 'cr') { crOpen(q, crLink); return; }
+    // YouTube: la búsqueda se hace en la ventana de YouTube de la app (si pegaron un enlace, sigue el camino de siempre)
+    if (source === 'yt' && !/youtu\.?be|youtube\.com/i.test(q) && window.__oneOpenYtSheet && window.__oneOpenYtSheet(q)) {
+      try { toggleRoomMusicSearch(false); } catch (e) {}
+      return;
+    }
     var link = parseSpotify(q);
     if (link || source === 'spotify') { spotifySearch(q, link); return; }
     return orig.apply(ctx, args);
