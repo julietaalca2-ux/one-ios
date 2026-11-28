@@ -1153,7 +1153,7 @@
   'use strict';
   var core = window.OneSpotifyCore;
   var source = 'yt';
-  try { source = localStorage.getItem('one_music_source') === 'spotify' ? 'spotify' : 'yt'; } catch (e) {}
+  try { var sv = localStorage.getItem('one_music_source'); source = (sv === 'spotify' || sv === 'cr') ? sv : 'yt'; } catch (e) {}
   var active = false, switching = false, results = [], origPlaceholder = null;
 
   function $(id) { return document.getElementById(id); }
@@ -1164,17 +1164,22 @@
   try {
     var st = document.createElement('style');
     st.textContent = `
-    #oneSrcList { display: flex; flex-direction: column; gap: 6px; }
-    #oneSrcList .src-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 14px; text-align: left; width: 100%;
+    #oneSrcList { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    #oneSrcList .src-row { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 14px; text-align: left; width: 100%; min-width: 0;
       color: #F4F6FF; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); }
-    #oneSrcList .src-row:active { transform: scale(0.99); }
-    #oneSrcList .src-ico { width: 32px; height: 32px; border-radius: 10px; flex: none; display: flex; align-items: center; justify-content: center; }
+    #oneSrcList .src-row:active { transform: scale(0.98); }
+    #oneSrcList .src-ico { width: 28px; height: 28px; border-radius: 9px; flex: none; display: flex; align-items: center; justify-content: center; }
     #oneSrcList .src-txt { flex: 1; min-width: 0; }
-    #oneSrcList .src-name { font-weight: 800; font-size: 0.84rem; }
-    #oneSrcList .src-sub { font-size: 0.66rem; color: rgba(245,245,250,0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    #oneSrcList .src-dot { width: 18px; height: 18px; border-radius: 50%; flex: none; border: 2px solid rgba(255,255,255,0.28); box-sizing: border-box; }
-    #oneSrcList .src-row.on { border-color: var(--c); background: color-mix(in srgb, var(--c) 16%, transparent); }
-    #oneSrcList .src-row.on .src-dot { border-color: var(--c); background: radial-gradient(circle, var(--c) 0 45%, transparent 50%); }
+    #oneSrcList .src-name { font-weight: 800; font-size: 0.78rem; }
+    #oneSrcList .src-sub { font-size: 0.6rem; color: rgba(245,245,250,0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #oneSrcList .src-dot { display: none; }
+    #oneSrcList .src-row.on { border-color: var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); box-shadow: 0 0 0 1px var(--c) inset; }
+    #oneCrCard { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 14px; text-align: center;
+      background: radial-gradient(90% 90% at 50% 0%, rgba(244,117,33,0.30), rgba(5,5,8,0.96)); z-index: 2; }
+    #oneCrCard.show { display: flex; }
+    #oneCrCard .cc-tag { font-size: 0.62rem; font-weight: 800; letter-spacing: 1.4px; color: #F47521; }
+    #oneCrCard .cc-title { font-weight: 800; font-size: 0.9rem; max-width: 92%; }
+    #oneCrCard .cc-sub { font-size: 0.7rem; color: rgba(245,245,250,0.65); }
     #oneSpotCard { position: absolute; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
       padding: 14px; text-align: center; background: radial-gradient(90% 90% at 50% 0%, rgba(29,185,84,0.28), rgba(5,5,8,0.96)); z-index: 2; }
     #oneSpotCard.show { display: flex; }
@@ -1191,9 +1196,11 @@
   /* ---------- selector de fuentes dentro del buscador (una fila por fuente; para sumar otra, agregala a SOURCES) ---------- */
   var ICON_YT = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="4" fill="#FF2A85"/><path d="M10 9l5 3-5 3z" fill="#fff"/></svg>';
   var ICON_SP = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#1DB954"/><path d="M6.5 9.3c3.6-1 7.6-.7 10.9 1M7 12.6c3-.8 6.2-.5 8.9.9M7.6 15.6c2.4-.6 4.8-.4 6.9.7" stroke="#04130A" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg>';
+  var ICON_CR = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="#F47521"/><path d="M16.2 9.2a5 5 0 1 0 0 5.6" stroke="#fff" stroke-width="2.2" stroke-linecap="round" fill="none"/><circle cx="14" cy="12" r="1.7" fill="#fff"/></svg>';
   var SOURCES = [
     { id: 'yt', name: 'YouTube', sub: 'Videos y música', color: '#FF2A85', icon: ICON_YT, placeholder: null },
-    { id: 'spotify', name: 'Spotify', sub: 'Premium · canciones completas', color: '#1DB954', icon: ICON_SP, placeholder: 'Buscar en Spotify o pegar enlace...' }
+    { id: 'spotify', name: 'Spotify', sub: 'Premium', color: '#1DB954', icon: ICON_SP, placeholder: 'Buscar en Spotify o pegar enlace...' },
+    { id: 'cr', name: 'Crunchyroll', sub: 'Con tu cuenta', color: '#F47521', icon: ICON_CR, placeholder: 'Buscar anime o pegar enlace de Crunchyroll...' }
   ];
 
   function applySourceUI() {
@@ -1215,7 +1222,7 @@
     var el = document.querySelector('#oneSrcList .src-row[data-src="spotify"] .src-sub');
     if (!el) return;
     ensureSignedIn(false).then(function (ok) {
-      el.textContent = ok ? 'Conectado · canciones completas' : 'Premium · toca para conectar';
+      el.textContent = ok ? 'Conectado' : 'Premium · conectar';
     });
   }
 
@@ -1228,6 +1235,8 @@
       if (list) list.innerHTML = '';
       ensureSignedIn(false).then(function (ok) { if (ok) core.ensure().catch(function () {}); });
       hintSpotify();
+    } else if (v === 'cr') {
+      showCrHint();
     } else if (list) {
       try { renderYouTubeResults(MUSIC_CATALOG); } catch (e) {}
     }
@@ -1252,6 +1261,108 @@
     applySourceUI();
     refreshSpotifySub();
     if (source === 'spotify') hintSpotify();
+    else if (source === 'cr') showCrHint();
+  }
+
+  /* ---------- Crunchyroll: se elige el anime en una ventana y el episodio carga en la pantalla de la sala ---------- */
+  var crActive = false, crSwitching = false, crUrl = null, crSent = '', crTimer = null;
+
+  function post(msg) {
+    try { window.webkit.messageHandlers.oneBrowser.postMessage(msg); return true; }
+    catch (e) { toast('Esto solo funciona en la app de iPhone'); return false; }
+  }
+  function parseCR(q) {
+    var m = (q || '').match(/https?:\/\/(?:www\.)?crunchyroll\.com\/[^\s]*/i);
+    return m ? m[0] : null;
+  }
+  function isCrWatch(u) { return /crunchyroll\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?watch\/[A-Za-z0-9]+/i.test(u || ''); }
+
+  /* buscar / elegir: abre la ventana de Crunchyroll; al tocar un episodio se cierra sola y vuelve */
+  function crOpen(q, link) {
+    try { toggleRoomMusicSearch(false); } catch (e) {}
+    if (link && isCrWatch(link)) { crPlay(link, ''); return; }
+    var url = link || (q ? 'https://www.crunchyroll.com/search?q=' + encodeURIComponent(q) : 'https://www.crunchyroll.com/');
+    post({ action: 'pick', url: url, title: 'Elegí un anime' });
+  }
+  window.__oneOpenCR = function () { crOpen('', null); };
+
+  /* el episodio elegido: lo avisa la app nativa */
+  window.__oneCrPicked = function (url, title) { crPlay(url, title); };
+
+  function crCard() {
+    var c = $('oneCrCard');
+    if (c) return c;
+    var box = $('ytStageBox'); if (!box) return null;
+    if (getComputedStyle(box).position === 'static') box.style.position = 'relative';
+    c = document.createElement('div');
+    c.id = 'oneCrCard';
+    c.innerHTML = '<span class="cc-tag">CRUNCHYROLL</span><div class="cc-title" id="ccTitle"></div><div class="cc-sub">Cargando con tu cuenta...</div>';
+    box.appendChild(c);
+    return c;
+  }
+
+  function crPlay(url, title) {
+    crSwitching = true;
+    try { stopAllMedia(); } catch (e) {}
+    crSwitching = false;
+
+    var frame = $('ytPlayerFrame'), ph = $('ytPlaceholder');
+    if (frame) { frame.src = ''; frame.style.display = 'none'; }
+    if (ph) ph.style.display = 'none';
+
+    var name = (title || '').trim() || 'Crunchyroll';
+    var c = crCard();
+    if (c) { c.classList.add('show'); $('ccTitle').textContent = name; }
+
+    crActive = true;
+    crUrl = url;
+    crSent = '';
+    appState.activeYouTubeId = 'CRUNCHYROLL';
+    appState.isPlaying = true;
+    try {
+      setTextIfExists('roomTrackTitle', name);
+      setTextIfExists('roomTrackArtist', 'Crunchyroll');
+      setTextIfExists('miniTitle', name);
+      setTextIfExists('miniSub', 'Crunchyroll');
+      if (appState.activeRoom) appendRoomChat('Reproductor', name + ' (Crunchyroll)');
+      updatePlayButtons();
+      document.documentElement.style.setProperty('--engine-c1', '#F47521');
+      document.documentElement.style.setProperty('--engine-c2', '#00E5FF');
+      engineDispatch('MEDIA_SIGNAL', { primary: '#F47521', secondary: '#00E5FF' });
+      triggerVisualScreenFx('🎬', 1.0);
+    } catch (e) {}
+    crSync(true);
+    if (!crTimer) crTimer = setInterval(function () { crSync(false); }, 250);
+  }
+
+  /* coloca la pantalla nativa justo sobre el recuadro del reproductor; la oculta si la sala está minimizada o la lupa abierta */
+  function crSync(first) {
+    if (!crActive) return;
+    var box = $('ytStageBox'), room = $('roomOverlay');
+    if (!box) return;
+    var r = box.getBoundingClientRect();
+    var visible = !!(room && room.classList.contains('active')) && !appState.musicSearchOpen && r.width > 1 && r.height > 1;
+    var key = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), visible ? 1 : 0, crUrl].join('|');
+    if (!first && key === crSent) return;
+    crSent = key;
+    var msg = { action: 'stage', x: r.left, y: r.top, w: r.width, h: r.height, hidden: !visible, url: crUrl };
+    try { window.webkit.messageHandlers.oneBrowser.postMessage(msg); } catch (e) {}
+  }
+
+  function crStop() {
+    if (!crActive) return;
+    crActive = false; crUrl = null; crSent = '';
+    if (crTimer) { clearInterval(crTimer); crTimer = null; }
+    try { window.webkit.messageHandlers.oneBrowser.postMessage({ action: 'stageClose' }); } catch (e) {}
+    var c = $('oneCrCard'); if (c) c.classList.remove('show');
+  }
+
+  function showCrHint() {
+    var list = $('ytResultsList'); if (!list) return;
+    list.innerHTML =
+      '<div class="yt-result-item"><div style="min-width:0;flex:1;"><div style="font-weight:700;">Crunchyroll con tu cuenta</div>' +
+      '<div style="font-size:0.66rem;color:var(--text-muted);">Escribí un anime, o tocá Elegir. Al tocar un episodio vuelve y carga acá.</div></div>' +
+      '<button type="button" class="btn-primary" style="padding:5px 10px;font-size:0.68rem;background:#F47521;color:#1a0a00;border-color:#F47521;" onclick="__oneOpenCR()">Elegir</button></div>';
   }
 
   /* ---------- estado de la cuenta ---------- */
@@ -1444,12 +1555,18 @@
   wrap('searchYouTubeMusic', function (orig, ctx, args) {
     var inp = $('ytSearchInput');
     var q = (inp && inp.value || '').trim();
+    var crLink = parseCR(q);
+    if (crLink || source === 'cr') { crOpen(q, crLink); return; }
     var link = parseSpotify(q);
     if (link || source === 'spotify') { spotifySearch(q, link); return; }
     return orig.apply(ctx, args);
   });
 
   wrap('togglePlayPause', function (orig, ctx, args) {
+    if (crActive && appState.activeYouTubeId === 'CRUNCHYROLL') {
+      toast('Usá los controles del reproductor de Crunchyroll');
+      return;
+    }
     if (active && appState.activeYouTubeId === 'SPOTIFY') {
       core.toggle();
       appState.isPlaying = !appState.isPlaying;
@@ -1460,6 +1577,7 @@
   });
 
   wrap('seekMedia', function (orig, ctx, args) {
+    if (crActive) return;
     if (active && core.state && core.state.duration) {
       core.seek((Number(args[0]) / 100) * core.state.duration);
       return;
@@ -1470,12 +1588,14 @@
   wrap('stopAllMedia', function (orig, ctx, args) {
     var r = orig.apply(ctx, args);
     if (active && !switching) { core.pause(); active = false; hideCard(); }
+    if (crActive && !crSwitching) crStop();
     return r;
   });
 
   wrap('resetYouTubePlayer', function (orig, ctx, args) {
     var r = orig.apply(ctx, args);
     if (active && !switching) { core.pause(); active = false; hideCard(); }
+    if (crActive && !crSwitching) crStop();
     return r;
   });
 
