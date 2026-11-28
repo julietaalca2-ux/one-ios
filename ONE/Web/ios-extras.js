@@ -376,6 +376,33 @@
     var frame0 = $('ytPlayerFrame');
     if (frame0) frame0.addEventListener('load', ytListen);
 
+    /* ---------- Segundo plano de YouTube + controles en el bloqueo ---------- */
+    window.__oneWantPlay = false;
+    window.__oneKeepYtAlive = function (first) {
+      try {
+        if (first && !window.__oneWantPlay) {
+          window.__oneWantPlay = !!(appState.activeYouTubeId && appState.isPlaying);
+        }
+        if (window.__oneWantPlay) ytCmd('playVideo');
+      } catch (e) {}
+    };
+
+    function setYtSession() {
+      if (!('mediaSession' in navigator)) return;
+      try {
+        var t = ($('miniTitle') && $('miniTitle').textContent) || 'ONE';
+        navigator.mediaSession.metadata = new MediaMetadata({ title: t, artist: 'ONE · YouTube' });
+        navigator.mediaSession.setActionHandler('play', function () {
+          window.__oneWantPlay = true;
+          ytCmd('playVideo'); appState.isPlaying = true; updatePlayButtons();
+        });
+        navigator.mediaSession.setActionHandler('pause', function () {
+          window.__oneWantPlay = false;
+          ytCmd('pauseVideo'); appState.isPlaying = false; updatePlayButtons();
+        });
+      } catch (e) {}
+    }
+
     // El reproductor necesita enablejsapi=1 para aceptar comandos
     function fixSrc() {
       var f = $('ytPlayerFrame');
@@ -389,6 +416,7 @@
       window[name] = function () {
         var res = orig.apply(this, arguments);
         fixSrc();
+        setTimeout(setYtSession, 800);
         return res;
       };
     });
@@ -399,6 +427,7 @@
       window.togglePlayPause = function () {
         var isYt = !!appState.activeYouTubeId;
         var res = origToggle.apply(this, arguments);
+        window.__oneWantPlay = false;
         if (isYt) ytCmd(appState.isPlaying ? 'playVideo' : 'pauseVideo');
         return res;
       };
