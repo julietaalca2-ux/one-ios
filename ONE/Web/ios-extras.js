@@ -1140,8 +1140,7 @@
 (function () {
   'use strict';
   var core = window.OneSpotifyCore;
-  var source = 'yt';
-  try { var sv = localStorage.getItem('one_music_source'); source = (sv === 'spotify' || sv === 'cr') ? sv : 'yt'; } catch (e) {}
+  var source = null;   // ninguna elegida: el panel muestra solo los selectores
   var active = false, switching = false, results = [], origPlaceholder = null;
 
   function $(id) { return document.getElementById(id); }
@@ -1152,6 +1151,7 @@
   try {
     var st = document.createElement('style');
     st.textContent = `
+    #roomSearchPopover:not(.one-sp) .yt-search-row, #roomSearchPopover:not(.one-sp) #ytResultsList { display: none !important; }
     #oneSrcList { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
     #oneSrcList .src-row { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 14px; text-align: left; width: 100%; min-width: 0;
       color: #F4F6FF; background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); }
@@ -1191,6 +1191,10 @@
     { id: 'cr', name: 'Crunchyroll', sub: 'Con tu cuenta', color: '#F47521', icon: ICON_CR, placeholder: 'Buscar anime o pegar enlace de Crunchyroll...' }
   ];
 
+  function hasYtBridge() {
+    try { return !!window.webkit.messageHandlers.oneYtSearch; } catch (e) { return false; }
+  }
+
   function applySourceUI() {
     var list = $('oneSrcList');
     if (list) {
@@ -1198,6 +1202,9 @@
         row.classList.toggle('on', row.getAttribute('data-src') === source);
       });
     }
+    // el buscador solo se ve con Spotify (o con YouTube cuando se usa fuera de la app)
+    var pop = $('roomSearchPopover');
+    if (pop) pop.classList.toggle('one-sp', source === 'spotify' || (source === 'yt' && !hasYtBridge()));
     var inp = $('ytSearchInput');
     if (inp) {
       if (origPlaceholder === null) origPlaceholder = inp.placeholder;
@@ -1216,19 +1223,26 @@
 
   function setSource(v) {
     source = v;
-    try { localStorage.setItem('one_music_source', v); } catch (e) {}
     applySourceUI();
     var list = $('ytResultsList');
     if (v === 'spotify') {
       if (list) list.innerHTML = '';
       ensureSignedIn(false).then(function (ok) { if (ok) core.ensure().catch(function () {}); });
       hintSpotify();
-    } else if (v === 'cr') {
-      if (list) list.innerHTML = '';
+    } else if (v === 'yt') {
+      try { renderYouTubeResults(MUSIC_CATALOG); } catch (e) {}   // solo se ve fuera de la app
     } else if (list) {
-      try { renderYouTubeResults(MUSIC_CATALOG); } catch (e) {}
+      list.innerHTML = '';
     }
     refreshSpotifySub();
+  }
+
+  /* cada vez que se abre o se cierra la lupa, vuelve a quedar solo con los selectores */
+  var wasOpen = false;
+  function watchOpen() {
+    var pop = $('roomSearchPopover'); if (!pop) return;
+    var o = pop.classList.contains('open');
+    if (o !== wasOpen) { wasOpen = o; setSource(null); }
   }
 
   function injectToggle() {
@@ -1246,13 +1260,19 @@
     Array.prototype.forEach.call(box.querySelectorAll('.src-row'), function (row) {
       row.addEventListener('click', function () {
         var id = row.getAttribute('data-src');
-        setSource(id);
-        if (id === 'cr') crOpen('', null);   // directo a Crunchyroll: elegís anime y episodio y carga en la sala
+        if (id === 'yt') {
+          // directo a YouTube: se elige el video y vuelve a la sala
+          if (window.__oneOpenYtSheet && window.__oneOpenYtSheet('')) { try { toggleRoomMusicSearch(false); } catch (e) {} }
+          else setSource('yt');
+        } else if (id === 'cr') {
+          crOpen('', null);   // directo a Crunchyroll: elegís anime y episodio y carga en la sala
+        } else {
+          setSource(id);      // Spotify: aparece su buscador
+        }
       });
     });
     applySourceUI();
     refreshSpotifySub();
-    if (source === 'spotify') hintSpotify();
   }
 
   /* ---------- Crunchyroll: se elige el anime en una ventana y el episodio carga en la pantalla de la sala ---------- */
@@ -1597,4 +1617,5 @@
 
   /* el buscador de la sala se crea al iniciar la app: esperar a que exista */
   setInterval(injectToggle, 700);
+  setInterval(watchOpen, 200);
 })();
