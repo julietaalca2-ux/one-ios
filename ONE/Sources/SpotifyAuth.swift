@@ -175,6 +175,11 @@ final class SpotifyAuth: NSObject, ASWebAuthenticationPresentationContextProvidi
                     p["profileError"] = "HTTP \(code)"
                 }
             }
+            // Spotify a veces responde 403 con texto plano (no JSON) si el usuario no está autorizado
+            if p.isEmpty {
+                let raw = String(data: data ?? Data(), encoding: .utf8) ?? ""
+                p["profileError"] = "HTTP \(code): " + String(raw.prefix(160))
+            }
             UserDefaults.standard.set(p, forKey: self.profileKey)
             done()
         }.resume()
