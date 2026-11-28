@@ -292,3 +292,156 @@
     console.error('[ONE iOS extras]', e);
   }
 })();
+
+/* ==========================================================================
+   Parte 2: barra mini funcional (pausa/play reales) + video en mini
+   + controles de pantalla de bloqueo para MP3/MP4 locales
+   ========================================================================== */
+(function () {
+  'use strict';
+  try {
+    function $(id) { return document.getElementById(id); }
+
+    var css = `
+    body.one-mini-video #roomOverlay:not(.active) {
+      display: block !important;
+      background: transparent !important;
+      pointer-events: none !important;
+      overflow: visible !important;
+    }
+    body.one-mini-video #roomOverlay:not(.active) > :not(#ytStageBox) { display: none !important; }
+    body.one-mini-video #ytStageBox {
+      position: fixed !important;
+      left: var(--mv-left, 14px) !important;
+      top: var(--mv-top, 0px) !important;
+      width: 356px !important;
+      height: 200px !important;
+      margin: 0 !important;
+      aspect-ratio: auto !important;
+      transform: scale(0.2697) !important;
+      transform-origin: 0 0 !important;
+      border-radius: 44px !important;
+      pointer-events: none !important;
+      z-index: 21 !important;
+    }
+    body.one-mini-video #ytStageBox iframe { width: 100% !important; height: 100% !important; }
+    body.one-mini-video .mini-player-bar { min-height: 66px; padding-left: 122px !important; }
+    `;
+    var st = document.createElement('style');
+    st.id = 'oneIosExtras2';
+    st.textContent = css;
+    document.head.appendChild(st);
+
+    /* ---------- Video en la barra mini ---------- */
+    function layoutMini() {
+      var mini = $('miniPlayerBar');
+      var ov = $('roomOverlay');
+      var on = !!(mini && ov && mini.classList.contains('active') &&
+                  !ov.classList.contains('active') && appState.activeYouTubeId);
+      document.body.classList.toggle('one-mini-video', on);
+      if (!on) return;
+      var r = mini.getBoundingClientRect();
+      var root = document.documentElement.style;
+      root.setProperty('--mv-left', (r.left + 14) + 'px');
+      root.setProperty('--mv-top', (r.top + (r.height - 54) / 2) + 'px');
+    }
+    var mini0 = $('miniPlayerBar');
+    var ov0 = $('roomOverlay');
+    if ('MutationObserver' in window) {
+      var mo = new MutationObserver(layoutMini);
+      if (mini0) mo.observe(mini0, { attributes: true, attributeFilter: ['class'] });
+      if (ov0) mo.observe(ov0, { attributes: true, attributeFilter: ['class'] });
+    }
+    window.addEventListener('resize', layoutMini);
+    setInterval(layoutMini, 700);
+
+    /* ---------- Control real del reproductor de YouTube ---------- */
+    function ytCmd(fn) {
+      var f = $('ytPlayerFrame');
+      try {
+        if (f && f.contentWindow) {
+          f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: fn, args: [] }), '*');
+        }
+      } catch (e) {}
+    }
+
+    function ytListen() {
+      var f = $('ytPlayerFrame');
+      try {
+        if (f && f.contentWindow && f.src && f.src.indexOf('youtube.com') > -1) {
+          f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+        }
+      } catch (e) {}
+    }
+    var frame0 = $('ytPlayerFrame');
+    if (frame0) frame0.addEventListener('load', ytListen);
+
+    // El reproductor necesita enablejsapi=1 para aceptar comandos
+    function fixSrc() {
+      var f = $('ytPlayerFrame');
+      if (f && f.src && f.src.indexOf('youtube.com') > -1 && f.src.indexOf('enablejsapi') < 0) {
+        f.src = f.src + (f.src.indexOf('?') > -1 ? '&' : '?') + 'enablejsapi=1';
+      }
+    }
+    ['playYouTubeTrack', 'playYouTubeSearchQuery'].forEach(function (name) {
+      var orig = window[name];
+      if (typeof orig !== 'function') return;
+      window[name] = function () {
+        var res = orig.apply(this, arguments);
+        fixSrc();
+        return res;
+      };
+    });
+
+    // Pausa / play reales (barra mini y sala)
+    var origToggle = window.togglePlayPause;
+    if (typeof origToggle === 'function') {
+      window.togglePlayPause = function () {
+        var isYt = !!appState.activeYouTubeId;
+        var res = origToggle.apply(this, arguments);
+        if (isYt) ytCmd(appState.isPlaying ? 'playVideo' : 'pauseVideo');
+        return res;
+      };
+    }
+
+    // Si pausás desde el propio reproductor de YouTube, la barra se actualiza
+    window.addEventListener('message', function (e) {
+      if (!e.origin || e.origin.indexOf('youtube.com') < 0) return;
+      var d = e.data;
+      if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { return; } }
+      if (!d || !appState.activeYouTubeId) return;
+      var s = null;
+      if (d.event === 'onStateChange') s = d.info;
+      else if (d.event === 'infoDelivery' && d.info && typeof d.info.playerState === 'number') s = d.info.playerState;
+      if (s === null) return;
+      if (s === 1 && !appState.isPlaying) {
+        appState.isPlaying = true; updatePlayButtons(); startYouTubeEngineBeat();
+      } else if ((s === 2 || s === 0) && appState.isPlaying) {
+        appState.isPlaying = false; updatePlayButtons(); stopYouTubeEngineBeat();
+      }
+    });
+
+    /* ---------- Pantalla de bloqueo para MP3/MP4 locales ---------- */
+    var origHtml = window.startHtmlMedia;
+    if (typeof origHtml === 'function' && 'mediaSession' in navigator) {
+      window.startHtmlMedia = function () {
+        var res = origHtml.apply(this, arguments);
+        try {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: (appState.activeRoom && appState.activeRoom.title) || 'ONE',
+            artist: 'ONE'
+          });
+          navigator.mediaSession.setActionHandler('play', function () {
+            if (appState.activeMediaEl) { appState.activeMediaEl.play(); appState.isPlaying = true; updatePlayButtons(); }
+          });
+          navigator.mediaSession.setActionHandler('pause', function () {
+            if (appState.activeMediaEl) { appState.activeMediaEl.pause(); appState.isPlaying = false; updatePlayButtons(); }
+          });
+        } catch (e) {}
+        return res;
+      };
+    }
+  } catch (e) {
+    console.error('[ONE iOS extras 2]', e);
+  }
+})();
