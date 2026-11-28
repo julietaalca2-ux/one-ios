@@ -235,7 +235,10 @@ struct WebContainer: UIViewRepresentable {
                                    didReceive message: WKScriptMessage) {
             if message.name == "oneGoogle" { handleGoogle(message); return }
             if message.name == "oneSpotify" { handleSpotify(message); return }
-            if message.name == "oneYtSearch" { presentYouTubeSearch(); return }
+            if message.name == "oneYtSearch" {
+                let q = ((message.body as? [String: Any])?["q"] as? String) ?? ""
+                presentYouTubeSearch(query: q); return
+            }
             if message.name == "oneBrowser" { presentBrowser(message.body); return }
             guard message.name == "oneNotif", let d = message.body as? [String: Any] else { return }
             let content = UNMutableNotificationContent()
@@ -378,12 +381,12 @@ struct WebContainer: UIViewRepresentable {
         }
 
         // Búsqueda de YouTube dentro de la app (ventana que sube desde abajo)
-        private func presentYouTubeSearch() {
+        private func presentYouTubeSearch(query: String = "") {
             guard let top = Coordinator.topViewController() else { return }
             if let nav = top as? UINavigationController, nav.viewControllers.first is YouTubeSearchController {
                 return   // ya está abierta
             }
-            let vc = YouTubeSearchController { [weak self] id, title in
+            let vc = YouTubeSearchController(query: query) { [weak self] id, title in
                 let js = "window.__oneYtPicked && window.__oneYtPicked(\(Coordinator.json(id)), \(Coordinator.json(title)));"
                 self?.webView?.evaluateJavaScript(js, completionHandler: nil)
             }
