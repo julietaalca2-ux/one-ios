@@ -28,6 +28,35 @@ struct WebContainer: UIViewRepresentable {
             WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "oneNotif")
 
+        // Puente para iniciar sesión con Google (lo hace el código nativo)
+        let googleShim = """
+        window.OneGoogle = {
+          _cb: {}, _n: 0,
+          _call: function (action) {
+            var self = window.OneGoogle;
+            return new Promise(function (res, rej) {
+              var id = ++self._n;
+              self._cb[id] = { res: res, rej: rej };
+              try { window.webkit.messageHandlers.oneGoogle.postMessage({ id: id, action: action }); }
+              catch (e) { delete self._cb[id]; rej(e); }
+            });
+          },
+          _done: function (id, ok, payload) {
+            var c = window.OneGoogle._cb[id];
+            if (!c) return;
+            delete window.OneGoogle._cb[id];
+            if (ok) { c.res(payload); } else { c.rej(new Error(payload)); }
+          },
+          signIn: function () { return window.OneGoogle._call('signIn'); },
+          signOut: function () { return window.OneGoogle._call('signOut'); },
+          status: function () { return window.OneGoogle._call('status'); },
+          getToken: function () { return window.OneGoogle._call('getToken'); }
+        };
+        """
+        config.userContentController.addUserScript(
+            WKUserScript(source: googleShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.add(context.coordinator, name: "oneGoogle")
+
         let wv = WKWebView(frame: .zero, configuration: config)
         let bg = UIColor(red: 5/255, green: 5/255, blue: 8/255, alpha: 1)
         wv.isOpaque = false
@@ -98,6 +127,7 @@ struct WebContainer: UIViewRepresentable {
         // Avisos del sistema con sonido
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
+            if message.name == "oneGoogle" { handleGoogle(message); return }
             guard message.name == "oneNotif", let d = message.body as? [String: Any] else { return }
             let content = UNMutableNotificationContent()
             let title = (d["title"] as? String) ?? ""
@@ -106,6 +136,51 @@ struct WebContainer: UIViewRepresentable {
             content.sound = .default
             UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+
+        // Login con Google: responde a window.OneGoogle.*
+        private func handleGoogle(_ message: WKScriptMessage) {
+            guard let d = message.body as? [String: Any],
+                  let id = d["id"] as? Int,
+                  let action = d["action"] as? String else { return }
+            let wv = message.webView
+
+            func reply(_ r: Result<Any, Error>) {
+                var ok = true
+                var payload = "null"
+                switch r {
+                case .success(let v): payload = Coordinator.json(v)
+                case .failure(let e): ok = false; payload = Coordinator.json(e.localizedDescription)
+                }
+                DispatchQueue.main.async {
+                    wv?.evaluateJavaScript("window.OneGoogle._done(\(id), \(ok), \(payload));", completionHandler: nil)
+                }
+            }
+
+            switch action {
+            case "signIn":
+                GoogleAuth.shared.signIn { reply($0.map { $0 as Any }) }
+            case "signOut":
+                GoogleAuth.shared.signOut()
+                reply(.success(GoogleAuth.shared.status()))
+            case "status":
+                reply(.success(GoogleAuth.shared.status()))
+            case "getToken":
+                GoogleAuth.shared.getToken { reply($0.map { ["accessToken": $0] as Any }) }
+            default:
+                reply(.failure(NSError(domain: "ONEGoogle", code: 2,
+                                       userInfo: [NSLocalizedDescriptionKey: "Acción desconocida"])))
+            }
+        }
+
+        static func json(_ v: Any) -> String {
+            if JSONSerialization.isValidJSONObject(v),
+               let d = try? JSONSerialization.data(withJSONObject: v),
+               let s = String(data: d, encoding: .utf8) { return s }
+            if let s = v as? String,
+               let d = try? JSONSerialization.data(withJSONObject: [s]),
+               let arr = String(data: d, encoding: .utf8) { return String(arr.dropFirst().dropLast()) }
+            return "null"
         }
 
         // Links tocados (Discord, Instagram...) se abren en Safari
