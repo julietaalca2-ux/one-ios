@@ -57,7 +57,10 @@ final class YouTubeSearchController: UIViewController, WKNavigationDelegate, WKU
     })();
     """#
 
-    init(onPick: @escaping (String, String) -> Void) {
+    private let query: String
+
+    init(query: String = "", onPick: @escaping (String, String) -> Void) {
+        self.query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         self.onPick = onPick
         super.init(nibName: nil, bundle: nil)
     }
@@ -106,7 +109,12 @@ final class YouTubeSearchController: UIViewController, WKNavigationDelegate, WKU
             spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
 
-        if let url = URL(string: "https://m.youtube.com/") {
+        var start = "https://m.youtube.com/"
+        if !query.isEmpty,
+           let enc = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            start = "https://m.youtube.com/results?search_query=" + enc
+        }
+        if let url = URL(string: start) {
             wv.load(URLRequest(url: url))
         }
     }
