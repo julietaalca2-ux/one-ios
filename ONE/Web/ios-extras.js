@@ -544,10 +544,10 @@
   if (!window.OneGoogle) return;
 
   var SKIP_KEY = 'one_login_skipped_v1';
-  function skipped() { try { return localStorage.getItem(SKIP_KEY) === '1'; } catch (e) { return false; } }
-  function setSkipped(v) {
-    try { if (v) localStorage.setItem(SKIP_KEY, '1'); else localStorage.removeItem(SKIP_KEY); } catch (e) {}
-  }
+  // El inicio de sesión es obligatorio: ya no se puede saltear.
+  function skipped() { return false; }
+  function setSkipped(v) { try { localStorage.removeItem(SKIP_KEY); } catch (e) {} }
+  setSkipped(false);
 
   var css = `
   #oneLogin {
@@ -625,7 +625,6 @@
       '<div class="ol-bottom">' +
         '<button type="button" class="ol-gbtn" id="olGoogle">' + G_LOGO + '<span>Continuar con Google</span></button>' +
         '<div class="ol-msg" id="olMsg"></div>' +
-        '<button type="button" class="ol-skip" id="olSkip">Entrar sin cuenta</button>' +
         '<div class="ol-fine">Al continuar, ONE ve tu nombre, correo y foto, y puede leer tu cuenta de YouTube. No publica nada en ella.</div>' +
       '</div>';
     document.body.appendChild(el);
@@ -652,15 +651,21 @@
       });
     });
 
-    document.getElementById('olSkip').addEventListener('click', function () {
-      setSkipped(true);
-      hide();
-    });
     return el;
   }
 
   function show() {
     build();
+    try {
+      var b = document.getElementById('olGoogle');
+      if (b) {
+        b.disabled = false;
+        var l = b.querySelector('span');
+        if (l) l.textContent = 'Continuar con Google';
+      }
+      var m = document.getElementById('olMsg');
+      if (m) m.textContent = '';
+    } catch (e) {}
     el.classList.remove('hiding');
     el.style.display = 'flex';
   }
