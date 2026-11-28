@@ -476,18 +476,17 @@
 })();
 
 
-/* ONE iOS: tarjeta "Cuenta de Google" en el perfil */
+/* ONE iOS: tarjeta "Cuenta de Google" (se muestra dentro de Configuración) */
 (function () {
   'use strict';
-  function init() {
+  function mount(slot) {
     try {
       if (!window.OneGoogle) return;
-      var anchor = document.querySelector('#view-profile .profile-identity-row');
-      if (!anchor || !anchor.parentNode || document.getElementById('googleLinkBox')) return;
+      if (!slot || document.getElementById('googleLinkBox')) return;
 
       var box = document.createElement('div');
       box.id = 'googleLinkBox';
-      box.style.cssText = 'margin:12px 16px;padding:12px 14px;border-radius:16px;' +
+      box.style.cssText = 'margin:0 0 14px 0;padding:12px 14px;border-radius:16px;' +
         'background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);' +
         'display:flex;align-items:center;gap:10px;';
       box.innerHTML =
@@ -495,8 +494,8 @@
           '<div style="font-weight:700;font-size:0.9rem">Cuenta de Google</div>' +
           '<div id="googleLinkInfo" style="font-size:0.74rem;opacity:.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">No conectada</div>' +
         '</div>' +
-        '<button type="button" class="icon-btn" id="googleLinkBtn">Conectar</button>';
-      anchor.parentNode.insertBefore(box, anchor.nextSibling);
+        '<button type="button" class="icon-btn" id="googleLinkBtn">Iniciar sesión</button>';
+      slot.appendChild(box);
 
       var info = document.getElementById('googleLinkInfo');
       var btn = document.getElementById('googleLinkBtn');
@@ -505,7 +504,7 @@
       function render(st) {
         signedIn = !!(st && st.signedIn);
         info.textContent = signedIn ? ((st.email || st.name) || 'Conectada') : 'No conectada';
-        btn.textContent = signedIn ? 'Desconectar' : 'Conectar';
+        btn.textContent = signedIn ? 'Cerrar sesión' : 'Iniciar sesión';
         btn.disabled = false;
       }
 
@@ -533,8 +532,7 @@
       });
     } catch (e) {}
   }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  window.__oneMountGoogleCard = mount;
 })();
 
 
@@ -853,4 +851,124 @@
   }
 
   install();
+})();
+
+/* ONE iOS: en Mi Perfil, engranaje de Configuración (versión y créditos) en lugar de Avisos y + Sala */
+(function () {
+  'use strict';
+
+  function $(id) { return document.getElementById(id); }
+
+  try {
+    var st = document.createElement('style');
+    st.textContent = `
+    body.one-on-profile .top-actions > :not(#oneGearBtn) { display: none !important; }
+    #oneGearBtn { display: none; font-size: 1.05rem; padding: 5px 11px; }
+    body.one-on-profile #oneGearBtn { display: inline-flex; }
+
+    #oneSettings {
+      position: fixed; inset: 0; z-index: 80000; display: none; flex-direction: column;
+      background: #050508; color: #F5F5FA;
+      padding: calc(env(safe-area-inset-top, 0px) + 14px) 18px calc(env(safe-area-inset-bottom, 0px) + 18px);
+      overflow-y: auto;
+    }
+    #oneSettings.open { display: flex; }
+    #oneSettings .os-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+    #oneSettings .os-back {
+      border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.06);
+      color: #FFF; border-radius: 999px; padding: 7px 14px; font-size: 0.8rem; font-weight: 800;
+    }
+    #oneSettings .os-title { font-size: 1.25rem; font-weight: 900; }
+    #oneSettings .os-card {
+      background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.10);
+      border-radius: 18px; padding: 4px 16px; margin-bottom: 14px;
+    }
+    #oneSettings .os-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      padding: 14px 0; border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    #oneSettings .os-row:last-child { border-bottom: none; }
+    #oneSettings .os-label { font-size: 0.9rem; color: rgba(245,245,250,0.7); }
+    #oneSettings .os-value { font-size: 0.95rem; font-weight: 800; text-align: right; }
+    #oneSettings .os-credit { padding: 16px 0; font-size: 0.9rem; line-height: 1.5; color: rgba(245,245,250,0.85); }
+    #oneSettings .os-credit b { color: #00E5FF; }
+    `;
+    document.head.appendChild(st);
+  } catch (e) {}
+
+  function versionText() {
+    var i = window.OneAppInfo || {};
+    var v = i.version || '1.0';
+    return i.build ? (v + ' (' + i.build + ')') : v;
+  }
+
+  var panel = null;
+
+  function build() {
+    if (panel) return panel;
+    panel = document.createElement('div');
+    panel.id = 'oneSettings';
+    panel.innerHTML =
+      '<div class="os-bar">' +
+        '<button type="button" class="os-back" id="osBack">‹ Volver</button>' +
+        '<div class="os-title">⚙️ Configuración</div>' +
+      '</div>' +
+      '<div id="osAccountSlot"></div>' +
+      '<div class="os-card">' +
+        '<div class="os-row"><span class="os-label">Versión de ONE</span><span class="os-value" id="osVersion"></span></div>' +
+      '</div>' +
+      '<div class="os-card">' +
+        '<div class="os-credit">Créditos<br>ONE fue desarrollada por <b>Alcaraz</b>.</div>' +
+      '</div>';
+    document.body.appendChild(panel);
+    $('osBack').addEventListener('click', closePanel);
+    try { if (window.__oneMountGoogleCard) window.__oneMountGoogleCard($('osAccountSlot')); } catch (e) {}
+    return panel;
+  }
+
+  function openPanel() {
+    build();
+    $('osVersion').textContent = versionText();
+    panel.classList.add('open');
+  }
+  function closePanel() { if (panel) panel.classList.remove('open'); }
+  window.addEventListener('one-google-changed', function () {
+    if (!window.OneGoogle) return;
+    window.OneGoogle.status().then(function (st) { if (!(st && st.signedIn)) closePanel(); }).catch(function () {});
+  });
+
+  function addGear() {
+    var actions = document.querySelector('.top-actions');
+    if (!actions || $('oneGearBtn')) return;
+    var b = document.createElement('button');
+    b.id = 'oneGearBtn';
+    b.type = 'button';
+    b.className = 'btn-notif-bell';
+    b.setAttribute('aria-label', 'Configuración');
+    b.textContent = '⚙️';
+    b.addEventListener('click', openPanel);
+    actions.appendChild(b);
+  }
+
+  function sync() {
+    try {
+      var p = $('nav-profile');
+      document.body.classList.toggle('one-on-profile', !!(p && p.classList.contains('active')));
+    } catch (e) {}
+  }
+
+  function init() {
+    try {
+      addGear();
+      sync();
+      var nav = $('bottomNav');
+      if (nav && 'MutationObserver' in window) {
+        new MutationObserver(sync).observe(nav, { attributes: true, attributeFilter: ['class'], subtree: true });
+      }
+      setInterval(sync, 1000);   // red de seguridad
+    } catch (e) {}
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
