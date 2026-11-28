@@ -445,3 +445,233 @@
     console.error('[ONE iOS extras 2]', e);
   }
 })();
+
+
+/* ONE iOS: tarjeta "Cuenta de Google" en el perfil */
+(function () {
+  'use strict';
+  function init() {
+    try {
+      if (!window.OneGoogle) return;
+      var anchor = document.querySelector('#view-profile .profile-identity-row');
+      if (!anchor || !anchor.parentNode || document.getElementById('googleLinkBox')) return;
+
+      var box = document.createElement('div');
+      box.id = 'googleLinkBox';
+      box.style.cssText = 'margin:12px 16px;padding:12px 14px;border-radius:16px;' +
+        'background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);' +
+        'display:flex;align-items:center;gap:10px;';
+      box.innerHTML =
+        '<div style="flex:1;min-width:0">' +
+          '<div style="font-weight:700;font-size:0.9rem">Cuenta de Google</div>' +
+          '<div id="googleLinkInfo" style="font-size:0.74rem;opacity:.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">No conectada</div>' +
+        '</div>' +
+        '<button type="button" class="icon-btn" id="googleLinkBtn">Conectar</button>';
+      anchor.parentNode.insertBefore(box, anchor.nextSibling);
+
+      var info = document.getElementById('googleLinkInfo');
+      var btn = document.getElementById('googleLinkBtn');
+      var signedIn = false;
+
+      function render(st) {
+        signedIn = !!(st && st.signedIn);
+        info.textContent = signedIn ? ((st.email || st.name) || 'Conectada') : 'No conectada';
+        btn.textContent = signedIn ? 'Desconectar' : 'Conectar';
+        btn.disabled = false;
+      }
+
+      btn.addEventListener('click', function () {
+        btn.disabled = true;
+        if (signedIn) {
+          window.OneGoogle.signOut().then(function (st) {
+            render(st);
+            try { localStorage.removeItem('one_login_skipped_v1'); } catch (e) {}
+            window.dispatchEvent(new Event('one-google-changed'));
+          }).catch(function () { btn.disabled = false; });
+          return;
+        }
+        info.textContent = 'Conectando...';
+        window.OneGoogle.signIn().then(render).catch(function (e) {
+          var m = String((e && e.message) || e);
+          info.textContent = /error 1|cancel/i.test(m) ? 'Cancelado' : ('Error: ' + m);
+          btn.disabled = false;
+        });
+      });
+
+      window.OneGoogle.status().then(render).catch(function () {});
+      window.addEventListener('one-google-changed', function () {
+        window.OneGoogle.status().then(render).catch(function () {});
+      });
+    } catch (e) {}
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+
+
+/* ONE iOS: pantalla de inicio de sesión con Google */
+(function () {
+  'use strict';
+  if (!window.OneGoogle) return;
+
+  var SKIP_KEY = 'one_login_skipped_v1';
+  function skipped() { try { return localStorage.getItem(SKIP_KEY) === '1'; } catch (e) { return false; } }
+  function setSkipped(v) {
+    try { if (v) localStorage.setItem(SKIP_KEY, '1'); else localStorage.removeItem(SKIP_KEY); } catch (e) {}
+  }
+
+  var css = `
+  #oneLogin {
+    position: fixed; inset: 0; z-index: 99000;
+    background: #050508;
+    display: flex; flex-direction: column; justify-content: space-between;
+    padding: calc(env(safe-area-inset-top, 0px) + 24px) 24px calc(env(safe-area-inset-bottom, 0px) + 28px);
+    opacity: 1; transition: opacity 0.35s ease;
+    overflow: hidden;
+  }
+  #oneLogin.hiding { opacity: 0; pointer-events: none; }
+  #oneLogin .ol-glow {
+    position: absolute; inset: -20%;
+    background:
+      radial-gradient(circle at 25% 20%, rgba(124,77,255,0.45), transparent 45%),
+      radial-gradient(circle at 80% 70%, rgba(0,229,255,0.30), transparent 48%);
+    filter: blur(10px); pointer-events: none;
+  }
+  #oneLogin .ol-center {
+    position: relative; flex: 1; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+  }
+  #oneLogin .ol-logo {
+    font-size: 4.2rem; font-weight: 900; letter-spacing: 0.14em; padding-left: 0.14em;
+    background: linear-gradient(90deg, #7c4dff, #00e5ff);
+    -webkit-background-clip: text; background-clip: text;
+    -webkit-text-fill-color: transparent; color: transparent;
+  }
+  #oneLogin .ol-tag {
+    margin-top: 10px; font-size: 0.95rem; color: rgba(245,245,250,0.72); max-width: 260px;
+  }
+  #oneLogin .ol-bottom { position: relative; display: flex; flex-direction: column; gap: 12px; }
+  #oneLogin .ol-gbtn {
+    display: flex; align-items: center; justify-content: center; gap: 12px;
+    width: 100%; min-height: 54px; border: 0; border-radius: 28px;
+    background: #fff; color: #1f1f1f; font-size: 1rem; font-weight: 700;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+  }
+  #oneLogin .ol-gbtn:active { transform: scale(0.98); }
+  #oneLogin .ol-gbtn:disabled { opacity: 0.6; }
+  #oneLogin .ol-skip {
+    background: transparent; border: 1px solid rgba(255,255,255,0.22);
+    color: rgba(245,245,250,0.9); min-height: 48px; border-radius: 26px; font-size: 0.95rem;
+  }
+  #oneLogin .ol-msg { min-height: 1.1em; text-align: center; font-size: 0.8rem; color: #ff8a9b; }
+  #oneLogin .ol-fine {
+    text-align: center; font-size: 0.7rem; line-height: 1.35; color: rgba(245,245,250,0.5);
+  }
+  `;
+
+  var G_LOGO =
+    '<svg width="22" height="22" viewBox="0 0 48 48" aria-hidden="true">' +
+    '<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>' +
+    '<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>' +
+    '<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>' +
+    '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>' +
+    '</svg>';
+
+  var el = null;
+
+  function build() {
+    if (el) return el;
+    var st = document.createElement('style');
+    st.textContent = css;
+    document.head.appendChild(st);
+
+    el = document.createElement('div');
+    el.id = 'oneLogin';
+    el.innerHTML =
+      '<div class="ol-glow"></div>' +
+      '<div class="ol-center">' +
+        '<div class="ol-logo">ONE</div>' +
+        '<div class="ol-tag">Tu red social con salas de cine y música</div>' +
+      '</div>' +
+      '<div class="ol-bottom">' +
+        '<button type="button" class="ol-gbtn" id="olGoogle">' + G_LOGO + '<span>Continuar con Google</span></button>' +
+        '<div class="ol-msg" id="olMsg"></div>' +
+        '<button type="button" class="ol-skip" id="olSkip">Entrar sin cuenta</button>' +
+        '<div class="ol-fine">Al continuar, ONE ve tu nombre, correo y foto, y puede leer tu cuenta de YouTube. No publica nada en ella.</div>' +
+      '</div>';
+    document.body.appendChild(el);
+
+    var btn = document.getElementById('olGoogle');
+    var msg = document.getElementById('olMsg');
+    var label = btn.querySelector('span');
+
+    btn.addEventListener('click', function () {
+      btn.disabled = true;
+      label.textContent = 'Conectando...';
+      msg.textContent = '';
+      window.OneGoogle.signIn().then(function (st) {
+        setSkipped(false);
+        fillProfile(st);
+        hide();
+        try { showToast('Hola, ' + (st.name || 'bienvenido')); } catch (e) {}
+        window.dispatchEvent(new Event('one-google-changed'));
+      }).catch(function (e) {
+        var m = String((e && e.message) || e);
+        msg.textContent = /error 1|cancel/i.test(m) ? 'Inicio de sesión cancelado' : ('No se pudo iniciar: ' + m);
+        btn.disabled = false;
+        label.textContent = 'Continuar con Google';
+      });
+    });
+
+    document.getElementById('olSkip').addEventListener('click', function () {
+      setSkipped(true);
+      hide();
+    });
+    return el;
+  }
+
+  function show() {
+    build();
+    el.classList.remove('hiding');
+    el.style.display = 'flex';
+  }
+
+  function hide() {
+    if (!el) return;
+    el.classList.add('hiding');
+    setTimeout(function () { if (el && el.classList.contains('hiding')) el.style.display = 'none'; }, 400);
+  }
+
+  // Si el perfil sigue con los datos por defecto, usa el nombre/foto de Google
+  function fillProfile(st) {
+    try {
+      if (!st || typeof appState === 'undefined' || !appState.profile) return;
+      var p = appState.profile, changed = false;
+      if (st.name && (!p.name || p.name === 'Mi Perfil')) { p.name = st.name; changed = true; }
+      if (st.email && (!p.handle || p.handle === '@usuario')) {
+        var h = st.email.split('@')[0].replace(/[^a-zA-Z0-9_.]/g, '').toLowerCase();
+        if (h) { p.handle = '@' + h; changed = true; }
+      }
+      if (st.picture && !p.avatarDataUrl) { p.avatarDataUrl = st.picture; changed = true; }
+      if (changed) { persistProfileState(); renderProfileCustomization(); }
+    } catch (e) {}
+  }
+
+  function check() {
+    window.OneGoogle.status().then(function (st) {
+      if (st && st.signedIn) hide();
+      else if (!skipped()) show();
+    }).catch(function () { if (!skipped()) show(); });
+  }
+
+  function init() {
+    try {
+      if (!skipped()) show();      // se muestra ya mismo para que no se vea la app un instante
+      check();                     // y si ya hay sesión, se oculta sola
+      window.addEventListener('one-google-changed', check);
+    } catch (e) {}
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
