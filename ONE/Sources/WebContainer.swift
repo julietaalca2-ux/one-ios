@@ -2,11 +2,11 @@ import SwiftUI
 import WebKit
 import UserNotifications
 
-// Origen https virtual: YouTube exige un Referer/origin válido (evita errores 152/153)
+// Origen https virtual: YouTube exige un Referer/origin v谩lido (evita errores 152/153)
 private let appOrigin = URL(string: "https://app.proyect.one")!
 
-// Interruptor del segundo plano de YouTube: poné false y volvé a compilar para desactivarlo.
-// OJO: la política de YouTube API lo prohíbe; el riesgo es la suspensión de tu clave de API.
+// Interruptor del segundo plano de YouTube: pon茅 false y volv茅 a compilar para desactivarlo.
+// OJO: la pol铆tica de YouTube API lo proh铆be; el riesgo es la suspensi贸n de tu clave de API.
 private let ytBackgroundEnabled = true
 
 struct WebContainer: UIViewRepresentable {
@@ -32,7 +32,7 @@ struct WebContainer: UIViewRepresentable {
             WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "oneNotif")
 
-        // Versión real de la app (para Configuración)
+        // Versi贸n real de la app (para Configuraci贸n)
         let info = Bundle.main.infoDictionary ?? [:]
         let appVersion = (info["CFBundleShortVersionString"] as? String) ?? "1.0"
         let appBuild = (info["CFBundleVersion"] as? String) ?? ""
@@ -40,7 +40,7 @@ struct WebContainer: UIViewRepresentable {
         config.userContentController.addUserScript(
             WKUserScript(source: appInfoShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
-        // Puente para iniciar sesión con Google (lo hace el código nativo)
+        // Puente para iniciar sesi贸n con Google (lo hace el c贸digo nativo)
         let googleShim = """
         window.OneGoogle = {
           _cb: {}, _n: 0,
@@ -69,11 +69,40 @@ struct WebContainer: UIViewRepresentable {
             WKUserScript(source: googleShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "oneGoogle")
 
-        // Puente de la lupa de la sala: abre la búsqueda de YouTube dentro de la app
+        // Puente de Spotify (prueba de reproducci贸n dentro de ONE)
+        let spotifyShim = """
+        window.OneSpotify = {
+          _cb: {}, _n: 0,
+          _call: function (action) {
+            var self = window.OneSpotify;
+            return new Promise(function (res, rej) {
+              var id = ++self._n;
+              self._cb[id] = { res: res, rej: rej };
+              try { window.webkit.messageHandlers.oneSpotify.postMessage({ id: id, action: action }); }
+              catch (e) { delete self._cb[id]; rej(e); }
+            });
+          },
+          _done: function (id, ok, payload) {
+            var c = window.OneSpotify._cb[id];
+            if (!c) return;
+            delete window.OneSpotify._cb[id];
+            if (ok) { c.res(payload); } else { c.rej(new Error(payload)); }
+          },
+          signIn: function () { return window.OneSpotify._call('signIn'); },
+          signOut: function () { return window.OneSpotify._call('signOut'); },
+          status: function () { return window.OneSpotify._call('status'); },
+          getToken: function () { return window.OneSpotify._call('getToken'); }
+        };
+        """
+        config.userContentController.addUserScript(
+            WKUserScript(source: spotifyShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.add(context.coordinator, name: "oneSpotify")
+
+        // Puente de la lupa de la sala: abre la b煤squeda de YouTube dentro de la app
         config.userContentController.add(context.coordinator, name: "oneYtSearch")
 
         if ytBackgroundEnabled {
-            // Dentro del iframe de YouTube, la página siempre "se ve" como visible
+            // Dentro del iframe de YouTube, la p谩gina siempre "se ve" como visible
             let ytVisible = """
             (function () {
               try {
@@ -109,7 +138,7 @@ struct WebContainer: UIViewRepresentable {
             wv.loadHTMLString("""
             <body style="background:#050508;color:#fff;font-family:sans-serif;padding:48px 24px">
             <h3 style="color:#00E5FF">Faltan archivos en ONE/Web</h3>
-            <p>Copiá index.html, app.css, app.js y one-engine.js en esa carpeta.</p></body>
+            <p>Copi谩 index.html, app.css, app.js y one-engine.js en esa carpeta.</p></body>
             """, baseURL: nil)
         }
         return wv
@@ -204,6 +233,7 @@ struct WebContainer: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
             if message.name == "oneGoogle" { handleGoogle(message); return }
+            if message.name == "oneSpotify" { handleSpotify(message); return }
             if message.name == "oneYtSearch" { presentYouTubeSearch(); return }
             guard message.name == "oneNotif", let d = message.body as? [String: Any] else { return }
             let content = UNMutableNotificationContent()
@@ -246,15 +276,50 @@ struct WebContainer: UIViewRepresentable {
                 GoogleAuth.shared.getToken { reply($0.map { ["accessToken": $0] as Any }) }
             default:
                 reply(.failure(NSError(domain: "ONEGoogle", code: 2,
-                                       userInfo: [NSLocalizedDescriptionKey: "Acción desconocida"])))
+                                       userInfo: [NSLocalizedDescriptionKey: "Acci贸n desconocida"])))
             }
         }
 
-        // Búsqueda de YouTube dentro de la app (ventana que sube desde abajo)
+        // Login con Spotify: responde a window.OneSpotify.*
+        private func handleSpotify(_ message: WKScriptMessage) {
+            guard let d = message.body as? [String: Any],
+                  let id = d["id"] as? Int,
+                  let action = d["action"] as? String else { return }
+            let wv = message.webView
+
+            func reply(_ r: Result<Any, Error>) {
+                var ok = true
+                var payload = "null"
+                switch r {
+                case .success(let v): payload = Coordinator.json(v)
+                case .failure(let e): ok = false; payload = Coordinator.json(e.localizedDescription)
+                }
+                DispatchQueue.main.async {
+                    wv?.evaluateJavaScript("window.OneSpotify._done(\(id), \(ok), \(payload));", completionHandler: nil)
+                }
+            }
+
+            switch action {
+            case "signIn":
+                SpotifyAuth.shared.signIn { reply($0.map { $0 as Any }) }
+            case "signOut":
+                SpotifyAuth.shared.signOut()
+                reply(.success(SpotifyAuth.shared.status()))
+            case "status":
+                reply(.success(SpotifyAuth.shared.status()))
+            case "getToken":
+                SpotifyAuth.shared.getToken { reply($0.map { ["accessToken": $0] as Any }) }
+            default:
+                reply(.failure(NSError(domain: "ONESpotify", code: 2,
+                                       userInfo: [NSLocalizedDescriptionKey: "Acci贸n desconocida"])))
+            }
+        }
+
+        // B煤squeda de YouTube dentro de la app (ventana que sube desde abajo)
         private func presentYouTubeSearch() {
             guard let top = Coordinator.topViewController() else { return }
             if let nav = top as? UINavigationController, nav.viewControllers.first is YouTubeSearchController {
-                return   // ya está abierta
+                return   // ya est谩 abierta
             }
             let vc = YouTubeSearchController { [weak self] id, title in
                 let js = "window.__oneYtPicked && window.__oneYtPicked(\(Coordinator.json(id)), \(Coordinator.json(title)));"
@@ -307,7 +372,7 @@ struct WebContainer: UIViewRepresentable {
             return nil
         }
 
-        // Permiso de micrófono/cámara dentro de la web
+        // Permiso de micr贸fono/c谩mara dentro de la web
         @available(iOS 15.0, *)
         func webView(_ webView: WKWebView,
                      requestMediaCapturePermissionFor origin: WKSecurityOrigin,
