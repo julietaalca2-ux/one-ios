@@ -32,6 +32,14 @@ struct WebContainer: UIViewRepresentable {
             WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "oneNotif")
 
+        // Versión real de la app (para Configuración)
+        let info = Bundle.main.infoDictionary ?? [:]
+        let appVersion = (info["CFBundleShortVersionString"] as? String) ?? "1.0"
+        let appBuild = (info["CFBundleVersion"] as? String) ?? ""
+        let appInfoShim = "window.OneAppInfo = { version: \"\(appVersion)\", build: \"\(appBuild)\" };"
+        config.userContentController.addUserScript(
+            WKUserScript(source: appInfoShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+
         // Puente para iniciar sesión con Google (lo hace el código nativo)
         let googleShim = """
         window.OneGoogle = {
