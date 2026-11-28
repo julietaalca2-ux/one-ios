@@ -11,6 +11,7 @@ targets:
       - path: ONE/Sources
       - path: ONE/Web
         type: folder
+      - path: ONE/Assets.xcassets
     info:
       path: ONE/Info.plist
       properties:
@@ -29,4 +30,5 @@ targets:
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
