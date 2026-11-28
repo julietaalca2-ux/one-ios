@@ -12,7 +12,7 @@ final class SpotifyAuth: NSObject, ASWebAuthenticationPresentationContextProvidi
 
     // ⚠️ PEGÁ ACÁ tu Client ID de https://developer.spotify.com/dashboard
     // y en el dashboard registrá este Redirect URI EXACTO:  one-spotify://callback
-    private let clientID = "PEGA_AQUI_TU_CLIENT_ID_DE_SPOTIFY"
+    private let clientID = "a2e70d622aad413480a2e7b7d1525acc"
 
     private let scheme = "one-spotify"
     private var redirectURI: String { scheme + "://callback" }
