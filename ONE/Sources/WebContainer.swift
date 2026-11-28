@@ -70,6 +70,21 @@ struct WebContainer: UIViewRepresentable {
 
         // viewport-fit=cover para que env(safe-area-inset-*) funcione (notch / barra inferior)
         html = html.replacingOccurrences(of: "user-scalable=no", with: "user-scalable=no, viewport-fit=cover")
+
+        // Ajuste de zona segura para la sala (notch arriba, barra inferior abajo)
+        let safeAreaFix = """
+        <style>
+        html body #roomOverlay.active {
+          padding-top: calc(env(safe-area-inset-top, 0px) + 6px) !important;
+          padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px) !important;
+        }
+        html body #roomSearchPopover {
+          top: calc(env(safe-area-inset-top, 0px) + 56px) !important;
+        }
+        </style>
+        """
+        html = html.replacingOccurrences(of: "</head>", with: safeAreaFix + "</head>")
+
         html = html.replacingOccurrences(of: "<link rel=\"stylesheet\" href=\"app.css\">", with: "<style>\n\(css)\n</style>")
         html = html.replacingOccurrences(of: "<script src=\"one-engine.js\"></script>", with: "<script>\n\(safeJS(engine))\n</script>")
         html = html.replacingOccurrences(of: "<script src=\"app.js\"></script>", with: "<script>\n\(safeJS(app))\n</script>")
