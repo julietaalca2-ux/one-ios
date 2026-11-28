@@ -815,3 +815,42 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();
+
+/* ONE iOS: la lupa de la sala abre YouTube dentro de la app */
+(function () {
+  'use strict';
+
+  // Interruptor: poné false y volvé a compilar para volver al buscador viejo de ONE.
+  var YT_SEARCH_WEB = true;
+
+  function bridge() {
+    try { return window.webkit.messageHandlers.oneYtSearch; } catch (e) { return null; }
+  }
+
+  // La app nativa llama a esto cuando la persona toca un video en la ventana de YouTube
+  window.__oneYtPicked = function (id, title) {
+    try {
+      if (typeof toggleRoomMusicSearch === 'function') toggleRoomMusicSearch(false);
+      if (typeof playYouTubeTrack === 'function') playYouTubeTrack(id, title || 'YouTube', '');
+    } catch (e) {}
+  };
+
+  function install() {
+    try {
+      var orig = window.toggleRoomMusicSearch;
+      if (typeof orig !== 'function' || orig.__oneWrapped) return;
+      var wrapped = function (force) {
+        var willOpen = (typeof force === 'boolean') ? force : !appState.musicSearchOpen;
+        var b = bridge();
+        if (YT_SEARCH_WEB && willOpen && b) {
+          try { b.postMessage({ action: 'open' }); return; } catch (e) {}
+        }
+        return orig.apply(this, arguments);
+      };
+      wrapped.__oneWrapped = true;
+      window.toggleRoomMusicSearch = wrapped;
+    } catch (e) {}
+  }
+
+  install();
+})();
