@@ -476,9 +476,17 @@
 })();
 
 
-/* ONE iOS: tarjeta "Cuenta de Google" (se muestra dentro de Configuración) */
+/* ONE iOS: fila "Cuenta de Google" para el Centro de cuentas (dentro de Configuración) */
 (function () {
   'use strict';
+  var G_LOGO =
+    '<svg width="22" height="22" viewBox="0 0 48 48" aria-hidden="true">' +
+    '<path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>' +
+    '<path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>' +
+    '<path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>' +
+    '<path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>' +
+    '</svg>';
+
   function mount(slot) {
     try {
       if (!window.OneGoogle) return;
@@ -486,15 +494,14 @@
 
       var box = document.createElement('div');
       box.id = 'googleLinkBox';
-      box.style.cssText = 'margin:0 0 14px 0;padding:12px 14px;border-radius:16px;' +
-        'background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.14);' +
-        'display:flex;align-items:center;gap:10px;';
+      box.className = 'os-account';
       box.innerHTML =
-        '<div style="flex:1;min-width:0">' +
-          '<div style="font-weight:700;font-size:0.9rem">Cuenta de Google</div>' +
-          '<div id="googleLinkInfo" style="font-size:0.74rem;opacity:.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">No conectada</div>' +
+        '<div class="os-account-logo">' + G_LOGO + '</div>' +
+        '<div class="os-account-text">' +
+          '<div class="os-account-name">Cuenta de Google</div>' +
+          '<div class="os-account-mail" id="googleLinkInfo">No conectada</div>' +
         '</div>' +
-        '<button type="button" class="icon-btn" id="googleLinkBtn">Iniciar sesión</button>';
+        '<button type="button" class="os-account-btn" id="googleLinkBtn">Iniciar sesión</button>';
       slot.appendChild(box);
 
       var info = document.getElementById('googleLinkInfo');
@@ -505,6 +512,7 @@
         signedIn = !!(st && st.signedIn);
         info.textContent = signedIn ? ((st.email || st.name) || 'Conectada') : 'No conectada';
         btn.textContent = signedIn ? 'Cerrar sesión' : 'Iniciar sesión';
+        btn.classList.toggle('danger', signedIn);
         btn.disabled = false;
       }
 
@@ -519,7 +527,10 @@
           return;
         }
         info.textContent = 'Conectando...';
-        window.OneGoogle.signIn().then(render).catch(function (e) {
+        window.OneGoogle.signIn().then(function (st) {
+          render(st);
+          window.dispatchEvent(new Event('one-google-changed'));
+        }).catch(function (e) {
           var m = String((e && e.message) || e);
           info.textContent = /error 1|cancel/i.test(m) ? 'Cancelado' : ('Error: ' + m);
           btn.disabled = false;
@@ -853,45 +864,96 @@
   install();
 })();
 
-/* ONE iOS: en Mi Perfil, engranaje de Configuración (versión y créditos) en lugar de Avisos y + Sala */
+/* ONE iOS: en Mi Perfil, engranaje moderno de Configuración (Centro de cuentas, versión y créditos) en lugar de Avisos y + Sala */
 (function () {
   'use strict';
 
   function $(id) { return document.getElementById(id); }
 
+  var ICON_GEAR =
+    '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>' +
+    '<circle cx="12" cy="12" r="3"/></svg>';
+  var ICON_BACK =
+    '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
+  var ICON_INFO =
+    '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2.5" width="14" height="19" rx="3.5"/><path d="M11 18.5h2"/></svg>';
+
   try {
     var st = document.createElement('style');
     st.textContent = `
     body.one-on-profile .top-actions > :not(#oneGearBtn) { display: none !important; }
-    #oneGearBtn { display: none; font-size: 1.05rem; padding: 5px 11px; }
+    #oneGearBtn {
+      display: none; width: 40px; height: 40px; padding: 0; border-radius: 50%;
+      align-items: center; justify-content: center; color: #F5F5FA;
+      background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16);
+      -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+      box-shadow: 0 0 0 1px rgba(0,229,255,0.10), 0 6px 18px rgba(0,0,0,0.35);
+      transition: transform .18s ease, color .2s ease, border-color .2s ease;
+    }
     body.one-on-profile #oneGearBtn { display: inline-flex; }
+    #oneGearBtn svg { transition: transform .45s cubic-bezier(.2,.8,.2,1); }
+    #oneGearBtn:active { transform: scale(0.92); color: #00E5FF; border-color: rgba(0,229,255,0.55); }
+    #oneGearBtn:active svg { transform: rotate(60deg); }
 
     #oneSettings {
       position: fixed; inset: 0; z-index: 80000; display: none; flex-direction: column;
-      background: #050508; color: #F5F5FA;
-      padding: calc(env(safe-area-inset-top, 0px) + 14px) 18px calc(env(safe-area-inset-bottom, 0px) + 18px);
-      overflow-y: auto;
+      background: radial-gradient(120% 60% at 50% 0%, rgba(124,77,255,0.16), rgba(5,5,8,0) 60%), #050508;
+      color: #F5F5FA;
+      padding: calc(env(safe-area-inset-top, 0px) + 14px) 18px calc(env(safe-area-inset-bottom, 0px) + 24px);
+      overflow-y: auto; -webkit-overflow-scrolling: touch;
     }
-    #oneSettings.open { display: flex; }
-    #oneSettings .os-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+    #oneSettings.open { display: flex; animation: osIn .22s ease-out; }
+    @keyframes osIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+    #oneSettings .os-bar { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
     #oneSettings .os-back {
-      border: 1px solid rgba(255,255,255,0.18); background: rgba(255,255,255,0.06);
-      color: #FFF; border-radius: 999px; padding: 7px 14px; font-size: 0.8rem; font-weight: 800;
+      width: 40px; height: 40px; padding: 0; border-radius: 50%; color: #FFF;
+      display: inline-flex; align-items: center; justify-content: center;
+      border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.07);
     }
-    #oneSettings .os-title { font-size: 1.25rem; font-weight: 900; }
+    #oneSettings .os-back:active { transform: scale(0.92); }
+    #oneSettings .os-title { font-size: 1.3rem; font-weight: 900; display: flex; align-items: center; gap: 9px; }
+    #oneSettings .os-title svg { color: #00E5FF; }
+
+    #oneSettings .os-section {
+      font-size: 0.68rem; font-weight: 800; letter-spacing: 1.6px; text-transform: uppercase;
+      color: rgba(245,245,250,0.5); margin: 4px 6px 8px;
+    }
     #oneSettings .os-card {
       background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.10);
-      border-radius: 18px; padding: 4px 16px; margin-bottom: 14px;
+      border-radius: 20px; padding: 6px 16px; margin-bottom: 20px;
     }
     #oneSettings .os-row {
       display: flex; justify-content: space-between; align-items: center; gap: 12px;
       padding: 14px 0; border-bottom: 1px solid rgba(255,255,255,0.08);
     }
     #oneSettings .os-row:last-child { border-bottom: none; }
-    #oneSettings .os-label { font-size: 0.9rem; color: rgba(245,245,250,0.7); }
-    #oneSettings .os-value { font-size: 0.95rem; font-weight: 800; text-align: right; }
-    #oneSettings .os-credit { padding: 16px 0; font-size: 0.9rem; line-height: 1.5; color: rgba(245,245,250,0.85); }
+    #oneSettings .os-row-left { display: flex; align-items: center; gap: 12px; }
+    #oneSettings .os-row-left svg { color: #00E5FF; flex: none; }
+    #oneSettings .os-label { font-size: 0.92rem; font-weight: 700; }
+    #oneSettings .os-value { font-size: 0.92rem; font-weight: 800; color: rgba(245,245,250,0.75); text-align: right; }
+    #oneSettings .os-credit { padding: 14px 0; font-size: 0.9rem; line-height: 1.5; color: rgba(245,245,250,0.85); }
     #oneSettings .os-credit b { color: #00E5FF; }
+
+    #oneSettings .os-account { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
+    #oneSettings .os-account-logo {
+      width: 40px; height: 40px; border-radius: 50%; flex: none; background: #FFF;
+      display: flex; align-items: center; justify-content: center;
+    }
+    #oneSettings .os-account-text { flex: 1; min-width: 0; }
+    #oneSettings .os-account-name { font-weight: 800; font-size: 0.92rem; }
+    #oneSettings .os-account-mail {
+      font-size: 0.76rem; color: rgba(245,245,250,0.6);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    #oneSettings .os-account-btn {
+      flex: none; font-size: 0.78rem; font-weight: 800; padding: 8px 14px; border-radius: 999px; color: #FFF;
+      border: 1px solid rgba(0,229,255,0.5); background: rgba(0,229,255,0.12);
+    }
+    #oneSettings .os-account-btn.danger { border-color: rgba(255,82,82,0.55); background: rgba(255,82,82,0.12); color: #FF8A8A; }
+    #oneSettings .os-account-btn:active { transform: scale(0.95); }
+    #oneSettings .os-account-btn:disabled { opacity: .5; }
     `;
     document.head.appendChild(st);
   } catch (e) {}
@@ -910,12 +972,17 @@
     panel.id = 'oneSettings';
     panel.innerHTML =
       '<div class="os-bar">' +
-        '<button type="button" class="os-back" id="osBack">‹ Volver</button>' +
-        '<div class="os-title">⚙️ Configuración</div>' +
+        '<button type="button" class="os-back" id="osBack" aria-label="Volver">' + ICON_BACK + '</button>' +
+        '<div class="os-title">' + ICON_GEAR + '<span>Configuración</span></div>' +
       '</div>' +
-      '<div id="osAccountSlot"></div>' +
+      '<div class="os-section">Centro de cuentas</div>' +
+      '<div class="os-card" id="osAccountSlot"></div>' +
+      '<div class="os-section">Aplicación</div>' +
       '<div class="os-card">' +
-        '<div class="os-row"><span class="os-label">Versión de ONE</span><span class="os-value" id="osVersion"></span></div>' +
+        '<div class="os-row">' +
+          '<span class="os-row-left">' + ICON_INFO + '<span class="os-label">Versión de la app</span></span>' +
+          '<span class="os-value" id="osVersion"></span>' +
+        '</div>' +
       '</div>' +
       '<div class="os-card">' +
         '<div class="os-credit">Créditos<br>ONE fue desarrollada por <b>Alcaraz</b>.</div>' +
@@ -943,9 +1010,8 @@
     var b = document.createElement('button');
     b.id = 'oneGearBtn';
     b.type = 'button';
-    b.className = 'btn-notif-bell';
     b.setAttribute('aria-label', 'Configuración');
-    b.textContent = '⚙️';
+    b.innerHTML = ICON_GEAR;
     b.addEventListener('click', openPanel);
     actions.appendChild(b);
   }
