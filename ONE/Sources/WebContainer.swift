@@ -55,7 +55,7 @@ struct WebContainer: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    // Une index.html + app.css + one-engine.js + app.js en un solo documento
+    // Une index.html + app.css + one-engine.js + app.js (+ ios-extras.js) en un solo documento
     static func buildHTML() -> String? {
         guard let base = Bundle.main.url(forResource: "Web", withExtension: nil) else { return nil }
         func read(_ name: String) -> String? {
@@ -65,6 +65,7 @@ struct WebContainer: UIViewRepresentable {
               let css = read("app.css"),
               let engine = read("one-engine.js"),
               let app = read("app.js") else { return nil }
+        let extras = read("ios-extras.js") ?? ""
 
         func safeJS(_ s: String) -> String { s.replacingOccurrences(of: "</script", with: "<\\/script") }
 
@@ -87,7 +88,8 @@ struct WebContainer: UIViewRepresentable {
 
         html = html.replacingOccurrences(of: "<link rel=\"stylesheet\" href=\"app.css\">", with: "<style>\n\(css)\n</style>")
         html = html.replacingOccurrences(of: "<script src=\"one-engine.js\"></script>", with: "<script>\n\(safeJS(engine))\n</script>")
-        html = html.replacingOccurrences(of: "<script src=\"app.js\"></script>", with: "<script>\n\(safeJS(app))\n</script>")
+        html = html.replacingOccurrences(of: "<script src=\"app.js\"></script>",
+                                         with: "<script>\n\(safeJS(app))\n</script>\n<script>\n\(safeJS(extras))\n</script>")
         return html
     }
 
