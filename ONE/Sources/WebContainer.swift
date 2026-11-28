@@ -5,6 +5,10 @@ import UserNotifications
 // Origen https virtual: YouTube exige un Referer/origin válido (evita errores 152/153)
 private let appOrigin = URL(string: "https://app.proyect.one")!
 
+// Interruptor del segundo plano de YouTube: poné false y volvé a compilar para desactivarlo.
+// OJO: la política de YouTube API lo prohíbe; el riesgo es la suspensión de tu clave de API.
+private let ytBackgroundEnabled = true
+
 struct WebContainer: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -57,7 +61,25 @@ struct WebContainer: UIViewRepresentable {
             WKUserScript(source: googleShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "oneGoogle")
 
+        if ytBackgroundEnabled {
+            // Dentro del iframe de YouTube, la página siempre "se ve" como visible
+            let ytVisible = """
+            (function () {
+              try {
+                var h = location.hostname || '';
+                if (h.indexOf('youtube.com') < 0 && h.indexOf('youtube-nocookie.com') < 0) return;
+                Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return false; } });
+                Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return 'visible'; } });
+                document.addEventListener('visibilitychange', function (e) { e.stopImmediatePropagation(); }, true);
+              } catch (e) {}
+            })();
+            """
+            config.userContentController.addUserScript(
+                WKUserScript(source: ytVisible, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        }
+
         let wv = WKWebView(frame: .zero, configuration: config)
+        context.coordinator.webView = wv
         let bg = UIColor(red: 5/255, green: 5/255, blue: 8/255, alpha: 1)
         wv.isOpaque = false
         wv.backgroundColor = bg
@@ -123,6 +145,49 @@ struct WebContainer: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+
+        weak var webView: WKWebView?
+
+        override init() {
+            super.init()
+            guard ytBackgroundEnabled else { return }
+            let nc = NotificationCenter.default
+            nc.addObserver(self, selector: #selector(appLeftForeground),
+                           name: UIApplication.willResignActiveNotification, object: nil)
+            nc.addObserver(self, selector: #selector(appLeftForeground),
+                           name: UIApplication.didEnterBackgroundNotification, object: nil)
+            nc.addObserver(self, selector: #selector(appBecameActive),
+                           name: UIApplication.didBecomeActiveNotification, object: nil)
+        }
+
+        deinit { NotificationCenter.default.removeObserver(self) }
+
+        // Al bloquear o salir de la app: pide al reproductor que siga (con unos reintentos)
+        @objc private func appLeftForeground() {
+            var task = UIBackgroundTaskIdentifier.invalid
+            task = UIApplication.shared.beginBackgroundTask(withName: "oneKeepYT") {
+                UIApplication.shared.endBackgroundTask(task)
+                task = .invalid
+            }
+            let delays: [Double] = [0.0, 0.4, 1.2, 2.5, 4.0]
+            for (i, delay) in delays.enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.webView?.evaluateJavaScript(
+                        "window.__oneKeepYtAlive && window.__oneKeepYtAlive(\(i == 0));",
+                        completionHandler: nil)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
+                if task != .invalid {
+                    UIApplication.shared.endBackgroundTask(task)
+                    task = .invalid
+                }
+            }
+        }
+
+        @objc private func appBecameActive() {
+            webView?.evaluateJavaScript("window.__oneWantPlay = false;", completionHandler: nil)
+        }
 
         // Avisos del sistema con sonido
         func userContentController(_ userContentController: WKUserContentController,
