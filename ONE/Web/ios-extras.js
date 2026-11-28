@@ -1224,7 +1224,7 @@
       ensureSignedIn(false).then(function (ok) { if (ok) core.ensure().catch(function () {}); });
       hintSpotify();
     } else if (v === 'cr') {
-      showCrHint();
+      if (list) list.innerHTML = '';
     } else if (list) {
       try { renderYouTubeResults(MUSIC_CATALOG); } catch (e) {}
     }
@@ -1244,12 +1244,15 @@
     }).join('');
     pop.insertBefore(box, pop.firstChild);
     Array.prototype.forEach.call(box.querySelectorAll('.src-row'), function (row) {
-      row.addEventListener('click', function () { setSource(row.getAttribute('data-src')); });
+      row.addEventListener('click', function () {
+        var id = row.getAttribute('data-src');
+        setSource(id);
+        if (id === 'cr') crOpen('', null);   // directo a Crunchyroll: elegís anime y episodio y carga en la sala
+      });
     });
     applySourceUI();
     refreshSpotifySub();
     if (source === 'spotify') hintSpotify();
-    else if (source === 'cr') showCrHint();
   }
 
   /* ---------- Crunchyroll: se elige el anime en una ventana y el episodio carga en la pantalla de la sala ---------- */
