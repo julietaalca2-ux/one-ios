@@ -100,6 +100,7 @@ struct WebContainer: UIViewRepresentable {
 
         // Puente de la lupa de la sala: abre la búsqueda de YouTube dentro de la app
         config.userContentController.add(context.coordinator, name: "oneYtSearch")
+        config.userContentController.add(context.coordinator, name: "oneBrowser")
 
         if ytBackgroundEnabled {
             // Dentro del iframe de YouTube, la página siempre "se ve" como visible
@@ -235,6 +236,7 @@ struct WebContainer: UIViewRepresentable {
             if message.name == "oneGoogle" { handleGoogle(message); return }
             if message.name == "oneSpotify" { handleSpotify(message); return }
             if message.name == "oneYtSearch" { presentYouTubeSearch(); return }
+            if message.name == "oneBrowser" { presentBrowser(message.body); return }
             guard message.name == "oneNotif", let d = message.body as? [String: Any] else { return }
             let content = UNMutableNotificationContent()
             let title = (d["title"] as? String) ?? ""
@@ -313,6 +315,66 @@ struct WebContainer: UIViewRepresentable {
                 reply(.failure(NSError(domain: "ONESpotify", code: 2,
                                        userInfo: [NSLocalizedDescriptionKey: "Acción desconocida"])))
             }
+        }
+
+        // Navegador interno (Crunchyroll): solo abre sitios de la lista permitida
+        private static let browserAllowedHosts = ["crunchyroll.com"]
+        private let stage = StageBrowser()
+
+        private static func allowedURL(_ s: String?) -> URL? {
+            guard let s = s, let url = URL(string: s), url.scheme == "https",
+                  let host = url.host?.lowercased(),
+                  browserAllowedHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) })
+            else { return nil }
+            return url
+        }
+
+        private func presentBrowser(_ body: Any) {
+            guard let d = body as? [String: Any] else { return }
+            let action = (d["action"] as? String) ?? "open"
+
+            switch action {
+            case "stage":
+                // Pantalla de Crunchyroll dentro de la sala (coordenadas en px CSS = puntos)
+                guard let host = webView,
+                      let x = (d["x"] as? NSNumber)?.doubleValue, let y = (d["y"] as? NSNumber)?.doubleValue,
+                      let wd = (d["w"] as? NSNumber)?.doubleValue, let ht = (d["h"] as? NSNumber)?.doubleValue,
+                      wd > 1, ht > 1 else { return }
+                let hidden = (d["hidden"] as? Bool) ?? false
+                let frame = CGRect(x: x, y: y, width: wd, height: ht)
+                stage.show(url: Coordinator.allowedURL(d["url"] as? String), in: host, frame: frame, hidden: hidden)
+                return
+            case "stageHide":
+                stage.update(frame: .zero, hidden: true)
+                return
+            case "stageClose":
+                stage.close()
+                return
+            default:
+                break
+            }
+
+            guard let url = Coordinator.allowedURL(d["url"] as? String) else { return }
+            guard let top = Coordinator.topViewController() else { return }
+            if let nav = top as? UINavigationController, nav.viewControllers.first is StreamBrowserController {
+                return   // ya está abierto
+            }
+            let title = (d["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Navegador"
+
+            let vc: StreamBrowserController
+            if action == "pick" {
+                // Elegir un anime/episodio: al tocar un episodio la ventana se cierra y vuelve a la sala
+                vc = StreamBrowserController(url: url, title: title) { [weak self] u, t in
+                    let js = "window.__oneCrPicked && window.__oneCrPicked(\(Coordinator.json(u)), \(Coordinator.json(t)));"
+                    self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+                }
+            } else {
+                vc = StreamBrowserController(url: url, title: title)
+            }
+            let nav = UINavigationController(rootViewController: vc)
+            nav.overrideUserInterfaceStyle = .dark
+            nav.modalPresentationStyle = .fullScreen
+            top.present(nav, animated: true)
         }
 
         // Búsqueda de YouTube dentro de la app (ventana que sube desde abajo)
