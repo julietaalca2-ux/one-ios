@@ -61,6 +61,9 @@ struct WebContainer: UIViewRepresentable {
             WKUserScript(source: googleShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "oneGoogle")
 
+        // Puente de la lupa de la sala: abre la búsqueda de YouTube dentro de la app
+        config.userContentController.add(context.coordinator, name: "oneYtSearch")
+
         if ytBackgroundEnabled {
             // Dentro del iframe de YouTube, la página siempre "se ve" como visible
             let ytVisible = """
@@ -193,6 +196,7 @@ struct WebContainer: UIViewRepresentable {
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
             if message.name == "oneGoogle" { handleGoogle(message); return }
+            if message.name == "oneYtSearch" { presentYouTubeSearch(); return }
             guard message.name == "oneNotif", let d = message.body as? [String: Any] else { return }
             let content = UNMutableNotificationContent()
             let title = (d["title"] as? String) ?? ""
@@ -236,6 +240,30 @@ struct WebContainer: UIViewRepresentable {
                 reply(.failure(NSError(domain: "ONEGoogle", code: 2,
                                        userInfo: [NSLocalizedDescriptionKey: "Acción desconocida"])))
             }
+        }
+
+        // Búsqueda de YouTube dentro de la app (ventana que sube desde abajo)
+        private func presentYouTubeSearch() {
+            guard let top = Coordinator.topViewController() else { return }
+            if let nav = top as? UINavigationController, nav.viewControllers.first is YouTubeSearchController {
+                return   // ya está abierta
+            }
+            let vc = YouTubeSearchController { [weak self] id, title in
+                let js = "window.__oneYtPicked && window.__oneYtPicked(\(Coordinator.json(id)), \(Coordinator.json(title)));"
+                self?.webView?.evaluateJavaScript(js, completionHandler: nil)
+            }
+            let nav = UINavigationController(rootViewController: vc)
+            nav.overrideUserInterfaceStyle = .dark
+            top.present(nav, animated: true)
+        }
+
+        static func topViewController() -> UIViewController? {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+            var vc = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
+                ?? scene?.windows.first?.rootViewController
+            while let p = vc?.presentedViewController { vc = p }
+            return vc
         }
 
         static func json(_ v: Any) -> String {
