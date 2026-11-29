@@ -2,11 +2,11 @@ import SwiftUI
 import WebKit
 import UserNotifications
 
-// Origen https virtual: YouTube exige un Referer/origin válido (evita errores 152/153)
+// Origen https virtual: YouTube exige un Referer/origin v谩lido (evita errores 152/153)
 private let appOrigin = URL(string: "https://app.proyect.one")!
 
-// Interruptor del segundo plano de YouTube: poné false y volvé a compilar para desactivarlo.
-// OJO: la política de YouTube API lo prohíbe; el riesgo es la suspensión de tu clave de API.
+// Interruptor del segundo plano de YouTube: pon茅 false y volv茅 a compilar para desactivarlo.
+// OJO: la pol铆tica de YouTube API lo proh铆be; el riesgo es la suspensi贸n de tu clave de API.
 private let ytBackgroundEnabled = true
 
 struct WebContainer: UIViewRepresentable {
@@ -32,7 +32,7 @@ struct WebContainer: UIViewRepresentable {
             WKUserScript(source: shim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "oneNotif")
 
-        // Versión real de la app (para Configuración)
+        // Versi贸n real de la app (para Configuraci贸n)
         let info = Bundle.main.infoDictionary ?? [:]
         let appVersion = (info["CFBundleShortVersionString"] as? String) ?? "1.0"
         let appBuild = (info["CFBundleVersion"] as? String) ?? ""
@@ -40,7 +40,7 @@ struct WebContainer: UIViewRepresentable {
         config.userContentController.addUserScript(
             WKUserScript(source: appInfoShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
 
-        // Puente para iniciar sesión con Google (lo hace el código nativo)
+        // Puente para iniciar sesi贸n con Google (lo hace el c贸digo nativo)
         let googleShim = """
         window.OneGoogle = {
           _cb: {}, _n: 0,
@@ -69,7 +69,7 @@ struct WebContainer: UIViewRepresentable {
             WKUserScript(source: googleShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "oneGoogle")
 
-        // Puente de Spotify (prueba de reproducción dentro de ONE)
+        // Puente de Spotify (prueba de reproducci贸n dentro de ONE)
         let spotifyShim = """
         window.OneSpotify = {
           _cb: {}, _n: 0,
@@ -98,12 +98,44 @@ struct WebContainer: UIViewRepresentable {
             WKUserScript(source: spotifyShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(context.coordinator, name: "oneSpotify")
 
-        // Puente de la lupa de la sala: abre la búsqueda de YouTube dentro de la app
+        // Puente de mensajes y salas (Firebase): window.OneSocial
+        let socialShim = """
+        window.OneSocial = {
+          _cb: {}, _n: 0, _ls: {},
+          call: function (action, args) {
+            var self = window.OneSocial;
+            return new Promise(function (res, rej) {
+              var id = ++self._n;
+              self._cb[id] = { res: res, rej: rej };
+              try { window.webkit.messageHandlers.oneSocial.postMessage({ id: id, action: action, args: args || {} }); }
+              catch (e) { delete self._cb[id]; rej(e); }
+            });
+          },
+          _done: function (id, ok, payload) {
+            var c = window.OneSocial._cb[id];
+            if (!c) return;
+            delete window.OneSocial._cb[id];
+            if (ok) { c.res(payload); } else { c.rej(new Error(payload)); }
+          },
+          on: function (ev, fn) {
+            var l = window.OneSocial._ls;
+            (l[ev] = l[ev] || []).push(fn);
+          },
+          _emit: function (ev, payload) {
+            ((window.OneSocial._ls[ev]) || []).forEach(function (fn) { try { fn(payload); } catch (e) {} });
+          }
+        };
+        """
+        config.userContentController.addUserScript(
+            WKUserScript(source: socialShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        config.userContentController.add(context.coordinator, name: "oneSocial")
+
+        // Puente de la lupa de la sala: abre la b煤squeda de YouTube dentro de la app
         config.userContentController.add(context.coordinator, name: "oneYtSearch")
         config.userContentController.add(context.coordinator, name: "oneBrowser")
 
         if ytBackgroundEnabled {
-            // Dentro del iframe de YouTube, la página siempre "se ve" como visible
+            // Dentro del iframe de YouTube, la p谩gina siempre "se ve" como visible
             let ytVisible = """
             (function () {
               try {
@@ -121,6 +153,13 @@ struct WebContainer: UIViewRepresentable {
 
         let wv = WKWebView(frame: .zero, configuration: config)
         context.coordinator.webView = wv
+        FirebaseSocial.shared.onEvent = { [weak wv] event, payload in
+            DispatchQueue.main.async {
+                wv?.evaluateJavaScript(
+                    "window.OneSocial && window.OneSocial._emit(\(Coordinator.json(event)), \(Coordinator.json(payload)));",
+                    completionHandler: nil)
+            }
+        }
         let bg = UIColor(red: 5/255, green: 5/255, blue: 8/255, alpha: 1)
         wv.isOpaque = false
         wv.backgroundColor = bg
@@ -139,7 +178,7 @@ struct WebContainer: UIViewRepresentable {
             wv.loadHTMLString("""
             <body style="background:#050508;color:#fff;font-family:sans-serif;padding:48px 24px">
             <h3 style="color:#00E5FF">Faltan archivos en ONE/Web</h3>
-            <p>Copiá index.html, app.css, app.js y one-engine.js en esa carpeta.</p></body>
+            <p>Copi谩 index.html, app.css, app.js y one-engine.js en esa carpeta.</p></body>
             """, baseURL: nil)
         }
         return wv
@@ -158,6 +197,7 @@ struct WebContainer: UIViewRepresentable {
               let engine = read("one-engine.js"),
               let app = read("app.js") else { return nil }
         let extras = read("ios-extras.js") ?? ""
+        let social = read("firebase-bridge.js") ?? ""
 
         func safeJS(_ s: String) -> String { s.replacingOccurrences(of: "</script", with: "<\\/script") }
 
@@ -181,7 +221,7 @@ struct WebContainer: UIViewRepresentable {
         html = html.replacingOccurrences(of: "<link rel=\"stylesheet\" href=\"app.css\">", with: "<style>\n\(css)\n</style>")
         html = html.replacingOccurrences(of: "<script src=\"one-engine.js\"></script>", with: "<script>\n\(safeJS(engine))\n</script>")
         html = html.replacingOccurrences(of: "<script src=\"app.js\"></script>",
-                                         with: "<script>\n\(safeJS(app))\n</script>\n<script>\n\(safeJS(extras))\n</script>")
+                                         with: "<script>\n\(safeJS(app))\n</script>\n<script>\n\(safeJS(extras))\n</script>\n<script>\n\(safeJS(social))\n</script>")
         return html
     }
 
@@ -233,6 +273,7 @@ struct WebContainer: UIViewRepresentable {
         // Avisos del sistema con sonido
         func userContentController(_ userContentController: WKUserContentController,
                                    didReceive message: WKScriptMessage) {
+            if message.name == "oneSocial" { handleSocial(message); return }
             if message.name == "oneGoogle" { handleGoogle(message); return }
             if message.name == "oneSpotify" { handleSpotify(message); return }
             if message.name == "oneYtSearch" {
@@ -248,6 +289,68 @@ struct WebContainer: UIViewRepresentable {
             content.sound = .default
             UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+
+        // Mensajes y salas: responde a window.OneSocial.call(...)
+        private func handleSocial(_ message: WKScriptMessage) {
+            guard let d = message.body as? [String: Any],
+                  let id = d["id"] as? Int,
+                  let action = d["action"] as? String else { return }
+            let args = (d["args"] as? [String: Any]) ?? [:]
+            let wv = message.webView
+
+            func reply(_ r: Result<Any, Error>) {
+                var ok = true
+                var payload = "null"
+                switch r {
+                case .success(let v): payload = Coordinator.json(v)
+                case .failure(let e): ok = false; payload = Coordinator.json(e.localizedDescription)
+                }
+                DispatchQueue.main.async {
+                    wv?.evaluateJavaScript("window.OneSocial._done(\(id), \(ok), \(payload));", completionHandler: nil)
+                }
+            }
+
+            let fb = FirebaseSocial.shared
+            switch action {
+            case "start":
+                fb.start { reply($0.map { $0 as Any }) }
+            case "stop":
+                fb.signOut()
+                reply(.success(["ok": true]))
+            case "updateUsername":
+                fb.updateUsername((args["username"] as? String) ?? "") { reply($0.map { $0 as Any }) }
+            case "searchUsers":
+                fb.searchUsers(query: (args["q"] as? String) ?? "") { reply($0.map { $0 as Any }) }
+            case "getChats":
+                fb.getChats { reply($0.map { $0 as Any }) }
+            case "openChat":
+                fb.openChat(otherUid: (args["otherUid"] as? String) ?? "") { reply($0.map { $0 as Any }) }
+            case "closeChat":
+                fb.closeChat()
+                reply(.success(["ok": true]))
+            case "sendMessage":
+                fb.sendMessage(toUid: (args["toUid"] as? String) ?? "",
+                               text: (args["text"] as? String) ?? "",
+                               roomId: args["roomId"] as? String) { reply($0.map { $0 as Any }) }
+            case "createRoom":
+                fb.createRoom(videoId: (args["videoId"] as? String) ?? "",
+                              title: (args["title"] as? String) ?? "") { reply($0.map { $0 as Any }) }
+            case "joinRoom":
+                fb.joinRoom(roomId: (args["roomId"] as? String) ?? "") { reply($0.map { $0 as Any }) }
+            case "syncPlayer":
+                fb.syncPlayer(videoId: (args["videoId"] as? String) ?? "",
+                              isPlaying: (args["isPlaying"] as? Bool) ?? false,
+                              currentTime: (args["currentTime"] as? NSNumber)?.doubleValue ?? 0,
+                              title: (args["title"] as? String) ?? "") { reply($0.map { $0 as Any }) }
+            case "sendRoomChat":
+                fb.sendRoomChat(text: (args["text"] as? String) ?? "") { reply($0.map { $0 as Any }) }
+            case "leaveRoom":
+                fb.leaveRoom { reply($0.map { $0 as Any }) }
+            default:
+                reply(.failure(NSError(domain: "ONESocial", code: 2,
+                                       userInfo: [NSLocalizedDescriptionKey: "Acci贸n desconocida"])))
+            }
         }
 
         // Login con Google: responde a window.OneGoogle.*
@@ -281,7 +384,7 @@ struct WebContainer: UIViewRepresentable {
                 GoogleAuth.shared.getToken { reply($0.map { ["accessToken": $0] as Any }) }
             default:
                 reply(.failure(NSError(domain: "ONEGoogle", code: 2,
-                                       userInfo: [NSLocalizedDescriptionKey: "Acción desconocida"])))
+                                       userInfo: [NSLocalizedDescriptionKey: "Acci贸n desconocida"])))
             }
         }
 
@@ -316,7 +419,7 @@ struct WebContainer: UIViewRepresentable {
                 SpotifyAuth.shared.getToken { reply($0.map { ["accessToken": $0] as Any }) }
             default:
                 reply(.failure(NSError(domain: "ONESpotify", code: 2,
-                                       userInfo: [NSLocalizedDescriptionKey: "Acción desconocida"])))
+                                       userInfo: [NSLocalizedDescriptionKey: "Acci贸n desconocida"])))
             }
         }
 
@@ -360,7 +463,7 @@ struct WebContainer: UIViewRepresentable {
             guard let url = Coordinator.allowedURL(d["url"] as? String) else { return }
             guard let top = Coordinator.topViewController() else { return }
             if let nav = top as? UINavigationController, nav.viewControllers.first is StreamBrowserController {
-                return   // ya está abierto
+                return   // ya est谩 abierto
             }
             let title = (d["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Navegador"
 
@@ -380,11 +483,11 @@ struct WebContainer: UIViewRepresentable {
             top.present(nav, animated: true)
         }
 
-        // Búsqueda de YouTube dentro de la app (ventana que sube desde abajo)
+        // B煤squeda de YouTube dentro de la app (ventana que sube desde abajo)
         private func presentYouTubeSearch(query: String = "") {
             guard let top = Coordinator.topViewController() else { return }
             if let nav = top as? UINavigationController, nav.viewControllers.first is YouTubeSearchController {
-                return   // ya está abierta
+                return   // ya est谩 abierta
             }
             let vc = YouTubeSearchController(query: query) { [weak self] id, title in
                 let js = "window.__oneYtPicked && window.__oneYtPicked(\(Coordinator.json(id)), \(Coordinator.json(title)));"
@@ -437,7 +540,7 @@ struct WebContainer: UIViewRepresentable {
             return nil
         }
 
-        // Permiso de micrófono/cámara dentro de la web
+        // Permiso de micr贸fono/c谩mara dentro de la web
         @available(iOS 15.0, *)
         func webView(_ webView: WKWebView,
                      requestMediaCapturePermissionFor origin: WKSecurityOrigin,
