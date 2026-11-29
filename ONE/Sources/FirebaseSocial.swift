@@ -15,6 +15,11 @@ final class FirebaseSocial {
     private var roomHandle: DatabaseHandle?
     private var membersHandle: DatabaseHandle?
     private var activeRoomId: String?
+    private var roomChatQuery: DatabaseQuery?
+    private var roomChatHandle: DatabaseHandle?
+    private var inboxListener: ListenerRegistration?
+    private var inboxFirstSnapshot = true
+    private var userCache: [String: [String: Any]] = [:]
 
     private var isConfigured: Bool {
         FirebaseApp.app() != nil
@@ -50,6 +55,69 @@ final class FirebaseSocial {
         }
     }
 
+    /// Arranque: inicia sesión en Firebase, guarda el perfil y empieza a escuchar chats nuevos
+    func start(completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        ensureAuthenticated { [weak self] res in
+            guard let self = self else { return }
+            switch res {
+            case .failure(let e): completion(.failure(e))
+            case .success(let user):
+                self.upsertUserProfile(user: user) { r in
+                    if case .success = r { self.startInbox(myUid: user.uid) }
+                    completion(r)
+                }
+            }
+        }
+    }
+
+    private func startInbox(myUid: String) {
+        inboxListener?.remove()
+        inboxFirstSnapshot = true
+        inboxListener = db.collection("chats")
+            .whereField("participants", arrayContains: myUid)
+            .addSnapshotListener { [weak self] snap, _ in
+                guard let self = self, let snap = snap else { return }
+                let initial = self.inboxFirstSnapshot
+                self.inboxFirstSnapshot = false
+                for change in snap.documentChanges where change.type != .removed {
+                    let d = change.document.data()
+                    let participants = (d["participants"] as? [String]) ?? []
+                    let otherUid = participants.first(where: { $0 != myUid }) ?? myUid
+                    let ts = (d["updatedAt"] as? Timestamp)?.dateValue().timeIntervalSince1970
+                        ?? Date().timeIntervalSince1970
+                    var item: [String: Any] = [
+                        "chatId": change.document.documentID,
+                        "lastMessage": (d["lastMessage"] as? String) ?? "",
+                        "lastSenderId": (d["lastSenderId"] as? String) ?? "",
+                        "updatedAt": ts * 1000.0,
+                        "initial": initial,
+                        "myUid": myUid
+                    ]
+                    if let r = d["lastRoomId"] as? String, !r.isEmpty { item["lastRoomId"] = r }
+                    self.loadUser(otherUid) { user in
+                        item["otherUser"] = user
+                        self.onEvent?("chatUpdate", item)
+                    }
+                }
+            }
+    }
+
+    private func stopInbox() {
+        inboxListener?.remove()
+        inboxListener = nil
+        userCache = [:]
+    }
+
+    private func loadUser(_ uid: String, completion: @escaping ([String: Any]) -> Void) {
+        if let c = userCache[uid] { completion(c); return }
+        db.collection("users").document(uid).getDocument { [weak self] snap, _ in
+            guard let self = self else { return }
+            let u = self.serializeUser(uid: uid, data: snap?.data() ?? [:])
+            if snap?.exists == true { self.userCache[uid] = u }
+            completion(u)
+        }
+    }
+
     func ensureAuthenticated(completion: @escaping (Result<FirebaseAuth.User, Error>) -> Void) {
         guard isConfigured else {
             completion(.failure(fail("Falta GoogleService-Info.plist")))
@@ -80,6 +148,7 @@ final class FirebaseSocial {
     }
 
     func signOut() {
+        stopInbox()
         closeChat()
         leaveRoom(completion: nil)
         guard isConfigured else { return }
@@ -252,15 +321,20 @@ final class FirebaseSocial {
                     msgData["roomId"] = roomId
                 }
 
-                let batch = self.db.batch()
-                batch.setData(msgData, forDocument: msgRef)
-                batch.setData([
+                let hasRoom = !(roomId ?? "").isEmpty
+                var chatData: [String: Any] = [
                     "chatId": chatId,
                     "participants": [me.uid, toUid].sorted(),
                     "lastMessage": cleanText.isEmpty ? "Te invitó a escuchar juntos" : cleanText,
                     "lastSenderId": me.uid,
                     "updatedAt": FieldValue.serverTimestamp()
-                ], forDocument: chatRef, merge: true)
+                ]
+                if hasRoom { chatData["lastRoomId"] = roomId ?? "" }
+                else { chatData["lastRoomId"] = FieldValue.delete() }
+
+                let batch = self.db.batch()
+                batch.setData(msgData, forDocument: msgRef)
+                batch.setData(chatData, forDocument: chatRef, merge: true)
 
                 batch.commit { err in
                     if let err = err { completion(.failure(err)) }
@@ -422,6 +496,22 @@ final class FirebaseSocial {
                     ])
                 }
 
+                let chatQuery = roomRef.child("chat").queryLimited(toLast: 50)
+                self.roomChatQuery = chatQuery
+                self.roomChatHandle = chatQuery.observe(.childAdded) { [weak self] snap in
+                    guard let d = snap.value as? [String: Any] else { return }
+                    let sender = (d["senderId"] as? String) ?? ""
+                    self?.onEvent?("roomChat", [
+                        "roomId": cleanRoom,
+                        "id": snap.key,
+                        "senderId": sender,
+                        "isMine": sender == me.uid,
+                        "name": (d["name"] as? String) ?? "Usuario",
+                        "text": (d["text"] as? String) ?? "",
+                        "createdAt": (d["createdAt"] as? NSNumber)?.doubleValue ?? 0
+                    ])
+                }
+
                 self.roomHandle = roomRef.child("playback").observe(.value) { [weak self] snap in
                     guard let self = self,
                           let d = snap.value as? [String: Any],
@@ -483,6 +573,33 @@ final class FirebaseSocial {
         }
     }
 
+    func sendRoomChat(text: String, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let roomId = activeRoomId else {
+            completion(.failure(fail("No estás en ninguna sala"))); return
+        }
+        guard !clean.isEmpty else {
+            completion(.failure(fail("Mensaje vacío"))); return
+        }
+        ensureAuthenticated { [weak self] res in
+            guard let self = self else { return }
+            switch res {
+            case .failure(let e): completion(.failure(e))
+            case .success(let me):
+                let ref = self.rtdb.child("rooms").child(roomId).child("chat").childByAutoId()
+                ref.setValue([
+                    "senderId": me.uid,
+                    "name": me.displayName ?? "Usuario",
+                    "text": clean,
+                    "createdAt": ServerValue.timestamp()
+                ]) { err, _ in
+                    if let err = err { completion(.failure(err)) }
+                    else { completion(.success(["ok": true])) }
+                }
+            }
+        }
+    }
+
     func leaveRoom(completion: ((Result<[String: Any], Error>) -> Void)?) {
         guard let roomId = activeRoomId else {
             completion?(.success(["ok": true]))
@@ -491,6 +608,9 @@ final class FirebaseSocial {
         let roomRef = rtdb.child("rooms").child(roomId)
         if let h = roomHandle { roomRef.child("playback").removeObserver(withHandle: h) }
         if let h = membersHandle { roomRef.child("members").removeObserver(withHandle: h) }
+        if let h = roomChatHandle { roomChatQuery?.removeObserver(withHandle: h) }
+        roomChatHandle = nil
+        roomChatQuery = nil
         roomHandle = nil
         membersHandle = nil
         activeRoomId = nil
