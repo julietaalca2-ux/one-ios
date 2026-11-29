@@ -361,8 +361,9 @@
     var vid = videoId || currentVid();
     if (!vid) return;
     leader = true;
+    var playing = yt.state === 1 ? true : (yt.state === 2 ? false : !!appState.isPlaying);
     S.call('syncPlayer', {
-      videoId: vid, isPlaying: !!appState.isPlaying, currentTime: estTime(), title: trackTitle()
+      videoId: vid, isPlaying: playing, currentTime: estTime(), title: trackTitle()
     }).catch(function (e) { dbg('NO se pudo enviar: ' + errMsg(e)); });
   }
   function schedulePush() {
@@ -376,7 +377,7 @@
     if (!appState.isPlaying || yt.state !== 1) return;
     if (Date.now() < remoteUntil) return;
     push();
-  }, 4000);
+  }, 3000);
 
   var origPlay = window.playYouTubeTrack;
   window.playYouTubeTrack = function (videoId) {
@@ -431,7 +432,7 @@
       } catch (e) {}
       ytSend(d.isPlaying ? 'playVideo' : 'pauseVideo');
     }
-    if (Math.abs(estTime() - t) > 2 && yt.state !== 2) {
+    if (Math.abs(estTime() - t) > 1.5 && yt.state !== 2) {
       remoteUntil = Date.now() + 1500;
       ytSend('seekTo', [t, true]);
     } else if (d.isPlaying === false && Math.abs(estTime() - t) > 1) {
@@ -468,7 +469,11 @@
       yt.state = st;
       if ((st === 1 || st === 2) && st !== yt.last) {
         yt.last = st;
-        if (mineNow) schedulePush();
+        if (mineNow) {
+          appState.isPlaying = (st === 1);
+          try { updatePlayButtons(); } catch (_) {}
+          schedulePush();
+        }
       }
     }
   });
