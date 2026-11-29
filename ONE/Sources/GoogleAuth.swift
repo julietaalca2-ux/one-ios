@@ -20,6 +20,7 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
 
     private var session: ASWebAuthenticationSession?
     private var accessToken: String?
+    private var idToken: String?
     private var accessExpiry = Date.distantPast
 
     private let keychainService = "com.proyect.one.google"
@@ -43,6 +44,7 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
     func signOut() {
         deleteRefreshToken()
         accessToken = nil
+        idToken = nil
         accessExpiry = .distantPast
         UserDefaults.standard.removeObject(forKey: profileKey)
     }
@@ -135,7 +137,35 @@ final class GoogleAuth: NSObject, ASWebAuthenticationPresentationContextProvidin
         }
     }
 
+    /// Tokens que Firebase Auth necesita (id_token + access_token de Google)
+    func getAuthTokens(completion: @escaping (Result<(idToken: String, accessToken: String), Error>) -> Void) {
+        if let t = accessToken, let i = idToken, accessExpiry > Date().addingTimeInterval(60) {
+            completion(.success((idToken: i, accessToken: t))); return
+        }
+        guard let refresh = loadRefreshToken() else {
+            completion(.failure(fail("No hay sesión de Google"))); return
+        }
+        postToken([
+            "client_id": clientID,
+            "refresh_token": refresh,
+            "grant_type": "refresh_token"
+        ]) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .failure(let e): completion(.failure(e))
+            case .success(let json):
+                self.store(json)
+                if let t = self.accessToken, let i = self.idToken {
+                    completion(.success((idToken: i, accessToken: t)))
+                } else {
+                    completion(.failure(self.fail("Google no devolvió id_token")))
+                }
+            }
+        }
+    }
+
     private func store(_ json: [String: Any]) {
+        if let i = json["id_token"] as? String { idToken = i }
         if let t = json["access_token"] as? String {
             accessToken = t
             let secs = (json["expires_in"] as? Double) ?? 3600
