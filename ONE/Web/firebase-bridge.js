@@ -318,6 +318,11 @@
   });
 
   /* ---- Reproductor sincronizado (play / pausa / seek / video) ---- */
+  // DIAGNÓSTICO TEMPORAL: muestra en el chat de la sala qué pasa con la sincronización
+  function dbg(t) { try { appendRoomChat('Debug', t); } catch (e) {} }
+  var ytAlive = false;
+  var leader = false; // quien hizo el último cambio es el que marca el ritmo
+
   function frame() { return $('ytPlayerFrame'); }
   function ytSend(fn, args) {
     var f = frame();
@@ -327,6 +332,23 @@
       }
     } catch (e) {}
   }
+  // Avisa a YouTube que escuchamos sus eventos (necesario para detectar play/pausa)
+  function hookFrame() {
+    var f = frame();
+    if (!f || f.__oneHooked) return;
+    f.__oneHooked = true;
+    f.addEventListener('load', function () {
+      var n = 0;
+      var t = setInterval(function () {
+        try {
+          f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
+        } catch (e) {}
+        if (++n >= 6) clearInterval(t);
+      }, 500);
+    });
+  }
+  hookFrame();
+
   function currentVid() {
     var v = appState.activeYouTubeId;
     return (v && v !== 'SEARCH') ? v : '';
@@ -338,18 +360,29 @@
     if (!fbRoom) return;
     var vid = videoId || currentVid();
     if (!vid) return;
+    leader = true;
     S.call('syncPlayer', {
       videoId: vid, isPlaying: !!appState.isPlaying, currentTime: estTime(), title: trackTitle()
-    }).catch(function () {});
+    }).catch(function (e) { dbg('NO se pudo enviar: ' + errMsg(e)); });
   }
   function schedulePush() {
     clearTimeout(pushTimer);
     pushTimer = setTimeout(function () { if (Date.now() > remoteUntil) push(); }, 350);
   }
 
+  // Latido: mientras suena, el líder reenvía su posición cada 4 s para que el otro se corrija
+  setInterval(function () {
+    if (!fbRoom || !leader || !currentVid()) return;
+    if (!appState.isPlaying || yt.state !== 1) return;
+    if (Date.now() < remoteUntil) return;
+    push();
+  }, 4000);
+
   var origPlay = window.playYouTubeTrack;
   window.playYouTubeTrack = function (videoId) {
     var res = origPlay.apply(this, arguments);
+    hookFrame();
+    ytAlive = false;
     yt = { time: 0, at: Date.now(), state: -1, last: 1 };
     if (fbRoom && Date.now() > remoteUntil) setTimeout(function () { push(videoId); }, 60);
     return res;
@@ -371,8 +404,10 @@
   // Cambios hechos por otra persona de la sala
   S.on('roomSync', function (d) {
     if (!fbRoom || d.roomId !== fbRoom.code || !d.videoId) return;
-    remoteUntil = Date.now() + 2500;
+    leader = false;
     var t = Math.max(0, d.targetTime || 0);
+    var changed = d.videoId !== appState.activeYouTubeId || !!d.isPlaying !== !!appState.isPlaying;
+    if (changed) remoteUntil = Date.now() + 2500;
 
     if (d.videoId !== appState.activeYouTubeId) {
       playYouTubeTrack(d.videoId, d.title || 'M煤sica / Cine', '');
@@ -396,7 +431,13 @@
       } catch (e) {}
       ytSend(d.isPlaying ? 'playVideo' : 'pauseVideo');
     }
-    if (Math.abs(estTime() - t) > 2.5) ytSend('seekTo', [t, true]);
+    if (Math.abs(estTime() - t) > 2 && yt.state !== 2) {
+      remoteUntil = Date.now() + 1500;
+      ytSend('seekTo', [t, true]);
+    } else if (d.isPlaying === false && Math.abs(estTime() - t) > 1) {
+      remoteUntil = Date.now() + 1500;
+      ytSend('seekTo', [t, true]);
+    }
     yt.time = t; yt.at = Date.now();
     yt.state = d.isPlaying ? 1 : 2; yt.last = yt.state;
   });
