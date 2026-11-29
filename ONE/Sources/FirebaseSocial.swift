@@ -15,6 +15,9 @@ final class FirebaseSocial {
     private var roomHandle: DatabaseHandle?
     private var membersHandle: DatabaseHandle?
     private var activeRoomId: String?
+    // Diferencia entre el reloj del iPhone y el del servidor (para sincronizar bien el video)
+    private var serverOffsetMs: Double = 0
+    private var offsetHandle: DatabaseHandle?
     private var roomChatQuery: DatabaseQuery?
     private var roomChatHandle: DatabaseHandle?
     private var inboxListener: ListenerRegistration?
@@ -464,6 +467,12 @@ final class FirebaseSocial {
             case .success(let me):
                 self.leaveRoom(completion: nil)
                 self.activeRoomId = cleanRoom
+                if self.offsetHandle == nil {
+                    self.offsetHandle = self.rtdb.database.reference(withPath: ".info/serverTimeOffset")
+                        .observe(.value) { [weak self] snap in
+                            self?.serverOffsetMs = (snap.value as? NSNumber)?.doubleValue ?? 0
+                        }
+                }
                 let roomRef = self.rtdb.child("rooms").child(cleanRoom)
 
                 if let vid = initialVideoId, !vid.isEmpty {
@@ -523,7 +532,7 @@ final class FirebaseSocial {
 
                     var targetTime = (d["currentTime"] as? NSNumber)?.doubleValue ?? 0.0
                     if isPlaying, let updatedAtMs = (d["updatedAt"] as? NSNumber)?.doubleValue {
-                        let nowMs = Date().timeIntervalSince1970 * 1000.0
+                        let nowMs = Date().timeIntervalSince1970 * 1000.0 + self.serverOffsetMs
                         let lagSeconds = max(0.0, (nowMs - updatedAtMs) / 1000.0)
                         targetTime += lagSeconds
                     }
