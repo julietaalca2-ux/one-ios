@@ -7,3 +7,5 @@
 5. Instalalo con Sideloadly / AltStore / SideStore
 
 Cambios respecto a Android: sin OTA del motor, sin botón atrás, avisos con notificaciones locales.
+
+Firebase (mensajes y salas): ver FIREBASE.md (pasos de consola + reglas). El proyecto ahora usa Firebase por Swift Package Manager; el primer build tarda más.
