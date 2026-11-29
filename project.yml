@@ -3,6 +3,10 @@ options:
   bundleIdPrefix: com.proyect
   deploymentTarget:
     iOS: "15.0"
+packages:
+  Firebase:
+    url: https://github.com/firebase/firebase-ios-sdk
+    from: 11.0.0
 targets:
   ONE:
     type: application
@@ -12,6 +16,16 @@ targets:
       - path: ONE/Web
         type: folder
       - path: ONE/Assets.xcassets
+      - path: ONE/GoogleService-Info.plist
+    dependencies:
+      - package: Firebase
+        product: FirebaseCore
+      - package: Firebase
+        product: FirebaseAuth
+      - package: Firebase
+        product: FirebaseFirestore
+      - package: Firebase
+        product: FirebaseDatabase
     info:
       path: ONE/Info.plist
       properties:
