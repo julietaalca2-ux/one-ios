@@ -321,6 +321,9 @@
   // DIAGNÓSTICO TEMPORAL: muestra en el chat de la sala qué pasa con la sincronización
   function dbg(t) { try { appendRoomChat('Debug', t); } catch (e) {} }
   var ytAlive = false;
+  var ref = null;      // posición del que manda: { t, at, playing }
+  var curRate = 1;
+  function setRate(r) { if (r !== curRate) { curRate = r; ytSend('setPlaybackRate', [r]); } }
   var leader = false; // quien hizo el último cambio es el que marca el ritmo
 
   function frame() { return $('ytPlayerFrame'); }
@@ -343,8 +346,12 @@
         try {
           f.contentWindow.postMessage(JSON.stringify({ event: 'listening', id: 1, channel: 'widget' }), '*');
         } catch (e) {}
-        if (++n >= 6) clearInterval(t);
-      }, 500);
+        if (ytAlive) { clearInterval(t); return; }
+        if (++n >= 40) {
+          clearInterval(t);
+          dbg('YouTube no responde a los controles (no se podr\u00e1 detectar pausa)');
+        }
+      }, 750);
     });
   }
   hookFrame();
@@ -368,8 +375,31 @@
   }
   function schedulePush() {
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(function () { if (Date.now() > remoteUntil) push(); }, 350);
+    pushTimer = setTimeout(function () { if (Date.now() > remoteUntil) push(); }, 200);
   }
+
+  // Alcanzar al líder como en Rave: si voy atrasado acelero, si voy adelantado frenado,
+  // y si la diferencia es grande salto directo al punto exacto.
+  function catchUp() {
+    if (!fbRoom || leader || !ref || !ref.playing) { if (curRate !== 1) setRate(1); return; }
+    if (yt.state !== 1 || !currentVid()) return;
+    var now = Date.now();
+    var exp = ref.t + (now - ref.at) / 1000;
+    var diff = exp - estTime();
+    if (Math.abs(diff) > 3) {
+      remoteUntil = now + 1500;
+      setRate(1);
+      ytSend('seekTo', [exp, true]);
+      yt.time = exp; yt.at = now;
+    } else if (diff > 0.4) {
+      setRate(diff > 1.5 ? 2 : 1.25);
+    } else if (diff < -0.4) {
+      setRate(0.75);
+    } else if (Math.abs(diff) < 0.15) {
+      setRate(1);
+    }
+  }
+  setInterval(catchUp, 400);
 
   // Latido: mientras suena, el líder reenvía su posición cada 4 s para que el otro se corrija
   setInterval(function () {
@@ -377,13 +407,14 @@
     if (!appState.isPlaying || yt.state !== 1) return;
     if (Date.now() < remoteUntil) return;
     push();
-  }, 3000);
+  }, 2000);
 
   var origPlay = window.playYouTubeTrack;
   window.playYouTubeTrack = function (videoId) {
     var res = origPlay.apply(this, arguments);
     hookFrame();
     ytAlive = false;
+    curRate = 1;
     yt = { time: 0, at: Date.now(), state: -1, last: 1 };
     if (fbRoom && Date.now() > remoteUntil) setTimeout(function () { push(videoId); }, 60);
     return res;
@@ -415,6 +446,8 @@
       var f = frame();
       if (f && t > 1) f.src = f.src + (f.src.indexOf('?') > -1 ? '&' : '?') + 'start=' + Math.floor(t);
       yt = { time: t, at: Date.now(), state: d.isPlaying ? 1 : 2, last: d.isPlaying ? 1 : 2 };
+      ref = { t: t, at: Date.now(), playing: !!d.isPlaying };
+      curRate = 1;
       if (!d.isPlaying) {
         appState.isPlaying = false;
         try { updatePlayButtons(); } catch (e) {}
@@ -432,14 +465,17 @@
       } catch (e) {}
       ytSend(d.isPlaying ? 'playVideo' : 'pauseVideo');
     }
-    if (Math.abs(estTime() - t) > 1.5 && yt.state !== 2) {
-      remoteUntil = Date.now() + 1500;
-      ytSend('seekTo', [t, true]);
-    } else if (d.isPlaying === false && Math.abs(estTime() - t) > 1) {
-      remoteUntil = Date.now() + 1500;
-      ytSend('seekTo', [t, true]);
+    var now2 = Date.now();
+    ref = { t: t, at: now2, playing: !!d.isPlaying };
+    if (!d.isPlaying) {
+      if (Math.abs(yt.time - t) > 0.8) {
+        remoteUntil = now2 + 1500;
+        ytSend('seekTo', [t, true]);
+        yt.time = t;
+      }
+      setRate(1);
     }
-    yt.time = t; yt.at = Date.now();
+    yt.at = now2;
     yt.state = d.isPlaying ? 1 : 2; yt.last = yt.state;
   });
 
@@ -450,6 +486,7 @@
     var d = e.data;
     if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { return; } }
     if (!d) return;
+    ytAlive = true;
     var st = null, tm = null;
     if (d.event === 'onStateChange') st = d.info;
     else if (d.event === 'infoDelivery' && d.info) {
@@ -461,7 +498,7 @@
     var mineNow = now > remoteUntil;
     if (tm !== null) {
       var expected = yt.state === 1 ? yt.time + (now - yt.at) / 1000 : yt.time;
-      var jumped = yt.state !== -1 && Math.abs(tm - expected) > 3;
+      var jumped = yt.state !== -1 && curRate === 1 && Math.abs(tm - expected) > 1.5;
       yt.time = tm; yt.at = now;
       if (jumped && mineNow) schedulePush();
     }
