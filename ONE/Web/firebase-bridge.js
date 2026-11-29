@@ -1,0 +1,511 @@
+/* ONE iOS 路 Firebase: mensajes directos + salas sincronizadas.
+   Se carga DESPU脡S de app.js e ios-extras.js y envuelve sus funciones (no las reemplaza). */
+(function () {
+  'use strict';
+  if (!window.OneSocial) return;
+
+  var S = window.OneSocial;
+  var me = null;            // perfil de Firebase { uid, name, username, ... }
+  var starting = null;
+  var fbRoom = null;        // sala conectada { code, room }
+  var remoteUntil = 0;      // hasta esta hora ignoro eventos del reproductor (los provoc贸 otro)
+  var pendingLocal = {};    // textos de chat de sala que envi茅 yo (para no duplicarlos)
+  var yt = { time: 0, at: 0, state: -1, last: 1 };
+  var found = {};           // resultados de b煤squeda de usuarios
+  var pushTimer = null;
+
+  var PALETTE = [
+    ['#7C4DFF', '#00E5FF'], ['#FF2A85', '#7C4DFF'],
+    ['#00E5FF', '#00E676'], ['#FFB300', '#FF2A85']
+  ];
+
+  function $(id) { return document.getElementById(id); }
+  function toast(m) { try { showToast(m); } catch (e) {} }
+  function errMsg(e) { return (e && e.message) ? e.message : String(e); }
+  function esc(s) { try { return escapeHtml(s); } catch (e) { return String(s); } }
+  function paletteFor(uid) {
+    var h = 0;
+    for (var i = 0; i < uid.length; i++) h = (h * 31 + uid.charCodeAt(i)) >>> 0;
+    return PALETTE[h % PALETTE.length];
+  }
+  function findContact(id) {
+    for (var i = 0; i < DM_CONTACTS.length; i++) if (DM_CONTACTS[i].id === id) return DM_CONTACTS[i];
+    return null;
+  }
+  function findRoom(id) {
+    for (var i = 0; i < LIVE_ROOMS.length; i++) if (LIVE_ROOMS[i].id === id) return LIVE_ROOMS[i];
+    return null;
+  }
+  function needLogin(e) {
+    var m = errMsg(e);
+    if (/sesi[o贸]n de Google/i.test(m)) toast('Inicia sesi贸n con Google para usar mensajes y salas');
+    else toast('Firebase: ' + m);
+  }
+
+  /* ---------------- Sesi贸n ---------------- */
+  function start() {
+    if (starting) return starting;
+    starting = S.call('start').then(function (p) {
+      me = p; starting = null; return p;
+    }, function (e) { starting = null; throw e; });
+    return starting;
+  }
+  function ensure() { return me ? Promise.resolve(me) : start(); }
+
+  function resetSocialState() {
+    me = null; fbRoom = null;
+    for (var i = DM_CONTACTS.length - 1; i >= 0; i--) if (DM_CONTACTS[i]._fb) DM_CONTACTS.splice(i, 1);
+    refreshUi();
+  }
+
+  if (window.OneGoogle) {
+    var gIn = window.OneGoogle.signIn, gOut = window.OneGoogle.signOut;
+    window.OneGoogle.signIn = function () {
+      return gIn.apply(this, arguments).then(function (st) {
+        start().catch(function () {}); return st;
+      });
+    };
+    window.OneGoogle.signOut = function () {
+      return gOut.apply(this, arguments).then(function (st) {
+        S.call('stop').catch(function () {}); resetSocialState(); return st;
+      });
+    };
+    window.OneGoogle.status().then(function (st) {
+      if (st && st.signedIn) start().catch(function () {});
+    }).catch(function () {});
+  }
+
+  /* ---------------- Contactos / chats ---------------- */
+  function upsertContact(u) {
+    if (!u || !u.uid) return null;
+    var c = findContact(u.uid);
+    var name = u.name || u.username || 'Usuario';
+    if (!c) {
+      var pal = paletteFor(u.uid);
+      c = { id: u.uid, name: name, initials: name.slice(0, 2).toUpperCase(), c1: pal[0], c2: pal[1],
+            status: '', messages: [], _fb: true, _ts: 0, _loaded: false };
+      DM_CONTACTS.push(c);
+    }
+    c.name = name;
+    c.initials = name.slice(0, 2).toUpperCase();
+    c.status = u.username ? '@' + u.username : '';
+    return c;
+  }
+  function sortContacts() { DM_CONTACTS.sort(function (a, b) { return (b._ts || 0) - (a._ts || 0); }); }
+  function refreshUi() { try { renderDmContacts(); syncProfileStats(false); } catch (e) {} }
+
+  function notifyIncoming(c, d) {
+    try {
+      if (d.lastRoomId) {
+        pushRealtimeNotification({
+          type: 'ROOM_INVITE', title: c.name + ' te invit贸 a una sala', text: 'Toca para unirte',
+          roomId: 'fb-' + d.lastRoomId, c1: c.c1, c2: c.c2
+        });
+      } else {
+        pushRealtimeNotification({
+          type: 'MESSAGE', title: c.name, text: d.lastMessage, messageText: d.lastMessage,
+          contactId: c.id, senderName: c.name, c1: c.c1, c2: c.c2
+        });
+      }
+    } catch (e) {}
+  }
+
+  S.on('chatUpdate', function (d) {
+    if (!d || !d.otherUser) return;
+    var c = upsertContact(d.otherUser);
+    if (!c) return;
+    var mine = d.lastSenderId === d.myUid;
+    c._ts = d.updatedAt || 0;
+    var viewing = appState.activeTab === 'messages' && appState.activeDmId === c.id;
+    if (!d.initial && !mine && d.lastSenderId && !viewing) notifyIncoming(c, d);
+    if (!c._loaded) {
+      c.messages = d.lastMessage ? [{ from: mine ? 'mine' : 'peer', text: d.lastMessage }] : [];
+    }
+    sortContacts();
+    refreshUi();
+  });
+
+  S.on('messages', function (d) {
+    var c = d && findContact(d.otherUid);
+    if (!c) return;
+    c._loaded = true;
+    c.messages = (d.messages || []).map(function (m) {
+      var invite = m.roomId && !m.text;
+      return {
+        from: m.isMine ? 'mine' : 'peer',
+        text: invite ? '馃帶 Sala ' + m.roomId + ' 路 toca para unirte' : m.text,
+        roomId: m.roomId || null
+      };
+    });
+    if (appState.activeDmId === c.id) renderDmMessages(c); else refreshUi();
+  });
+
+  var origOpen = window.openDmThread;
+  window.openDmThread = function (id) {
+    var c = findContact(id);
+    var res = origOpen.apply(this, arguments);
+    if (c && c._fb) {
+      c._loaded = false;
+      S.call('openChat', { otherUid: c.id }).catch(needLogin);
+    }
+    return res;
+  };
+
+  var origClose = window.closeDmThread;
+  window.closeDmThread = function () {
+    var c = findContact(appState.activeDmId);
+    var res = origClose.apply(this, arguments);
+    if (c && c._fb) { c._loaded = false; S.call('closeChat').catch(function () {}); }
+    return res;
+  };
+
+  var origSend = window.sendDmMessage;
+  window.sendDmMessage = function () {
+    var c = findContact(appState.activeDmId);
+    if (!c || !c._fb) return origSend.apply(this, arguments);
+    var input = $('dmInput');
+    var text = input ? input.value.trim() : '';
+    if (!text) return;
+    input.value = '';
+    S.call('sendMessage', { toUid: c.id, text: text }).catch(function (e) {
+      if (input) input.value = text;
+      needLogin(e);
+    });
+  };
+
+  var origInvite = window.invitePeerToRoom;
+  window.invitePeerToRoom = function () {
+    var c = findContact(appState.activeDmId);
+    if (!c || !c._fb) return origInvite.apply(this, arguments);
+    if (!fbRoom) { toast('Entra o crea una sala (con sesi贸n iniciada) para invitar'); return; }
+    S.call('sendMessage', { toUid: c.id, text: '', roomId: fbRoom.code })
+      .then(function () { toast('Invitaci贸n enviada a ' + c.name); })
+      .catch(needLogin);
+  };
+
+  var origRender = window.renderDmMessages;
+  window.renderDmMessages = function (contact) {
+    var res = origRender.apply(this, arguments);
+    try {
+      var box = $('dmMessagesBox');
+      if (box && contact && contact._fb) {
+        Array.prototype.forEach.call(box.children, function (el, i) {
+          var m = contact.messages[i];
+          if (m && m.roomId) {
+            el.style.cursor = 'pointer';
+            el.onclick = function () { joinByCode(m.roomId); };
+          }
+        });
+      }
+    } catch (e) {}
+    return res;
+  };
+
+  /* ---------------- Salas ---------------- */
+  function roomObjFor(code, title) {
+    var id = 'fb-' + code;
+    var r = findRoom(id);
+    if (!r) {
+      r = {
+        id: id, title: title || ('Sala ' + code), host: 'C贸digo ' + code, mode: 'MUSIC',
+        c1: '#FF2A85', c2: '#00E5FF', iconType: 'MUSIC', useSynth: false, mediaUrl: null,
+        users: [{ id: '1', label: 'YO', speaking: false }], fbCode: code
+      };
+      LIVE_ROOMS.unshift(r);
+      try { renderHomeRooms(); renderExplore(); } catch (e) {}
+    }
+    return r;
+  }
+
+  function joinFb(r) {
+    if (fbRoom && fbRoom.code === r.fbCode) return;
+    ensure().then(function () {
+      return S.call('joinRoom', { roomId: r.fbCode });
+    }).then(function () {
+      fbRoom = { code: r.fbCode, room: r };
+      appendRoomChat('ONE', 'Conectado a la sala ' + r.fbCode);
+    }).catch(needLogin);
+  }
+
+  function joinByCode(code) {
+    code = String(code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!code) { toast('Escribe el c贸digo de la sala'); return; }
+    ensure().then(function () {
+      var r = roomObjFor(code);
+      enterRoom(r.id);
+    }).catch(needLogin);
+  }
+
+  var origEnter = window.enterRoom;
+  window.enterRoom = function (roomId) {
+    var id = String(roomId || '');
+    if (id.indexOf('fb-') === 0 && !findRoom(id)) roomObjFor(id.slice(3));
+    var r = findRoom(id);
+    var res = origEnter.apply(this, arguments);
+    if (r && r.fbCode && appState.activeRoom === r) joinFb(r);
+    return res;
+  };
+
+  var origCreate = window.createEmptySynthRoom;
+  window.createEmptySynthRoom = function () {
+    var before = LIVE_ROOMS[0];
+    var res = origCreate.apply(this, arguments);
+    var r = LIVE_ROOMS[0];
+    if (r && r !== before) {
+      ensure().then(function () {
+        return S.call('createRoom', { videoId: '', title: '' });
+      }).then(function (info) {
+        r.fbCode = info.roomId;
+        r.host = 'C贸digo ' + info.roomId;
+        fbRoom = { code: info.roomId, room: r };
+        try { renderHomeRooms(); renderExplore(); } catch (e) {}
+        appendRoomChat('ONE', 'C贸digo de sala: ' + info.roomId + ' 路 invita desde Mensajes');
+      }).catch(needLogin);
+    }
+    return res;
+  };
+
+  var origLeave = window.leaveRoom;
+  window.leaveRoom = function () {
+    var res = origLeave.apply(this, arguments);
+    if (fbRoom) { fbRoom = null; S.call('leaveRoom').catch(function () {}); }
+    return res;
+  };
+
+  /* ---- Chat de la sala ---- */
+  var origChat = window.sendRoomChat;
+  window.sendRoomChat = function () {
+    var input = $('roomChatInput');
+    var text = input ? input.value.trim() : '';
+    var res = origChat.apply(this, arguments);
+    if (fbRoom && text) {
+      pendingLocal[text] = (pendingLocal[text] || 0) + 1;
+      S.call('sendRoomChat', { text: text }).catch(function (e) {
+        pendingLocal[text] = Math.max(0, (pendingLocal[text] || 1) - 1);
+        toast('No se envi贸: ' + errMsg(e));
+      });
+    }
+    return res;
+  };
+
+  S.on('roomChat', function (d) {
+    if (!fbRoom || d.roomId !== fbRoom.code) return;
+    if (d.isMine) {
+      if (pendingLocal[d.text] > 0) { pendingLocal[d.text]--; return; }
+      appendRoomChat('Yo', d.text);
+      return;
+    }
+    appendRoomChat(d.name || 'Usuario', d.text);
+    try {
+      var em = extractFirstEmoji(d.text);
+      if (em) engineDispatch('IMPACT_FX', { type: 'BOTH', fromNode: '1', label: em, intensity: 1.0 });
+    } catch (e) {}
+  });
+
+  S.on('roomMembers', function (d) {
+    if (!fbRoom || d.roomId !== fbRoom.code) return;
+    var list = d.members || [];
+    var users = [{ id: '1', label: 'YO', speaking: false }];
+    list.forEach(function (m) {
+      if (me && m.uid === me.uid) return;
+      users.push({ id: m.uid, label: String(m.name || 'U').slice(0, 2).toUpperCase(), speaking: false });
+    });
+    fbRoom.room.users = users;
+    try {
+      setTextIfExists('roomLiveBadge', 'EN VIVO 路 ' + Math.max(1, list.length));
+      engineDispatch('ROOM_NODES', users);
+    } catch (e) {}
+  });
+
+  /* ---- Reproductor sincronizado (play / pausa / seek / video) ---- */
+  function frame() { return $('ytPlayerFrame'); }
+  function ytSend(fn, args) {
+    var f = frame();
+    try {
+      if (f && f.contentWindow) {
+        f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: fn, args: args || [] }), '*');
+      }
+    } catch (e) {}
+  }
+  function currentVid() {
+    var v = appState.activeYouTubeId;
+    return (v && v !== 'SEARCH') ? v : '';
+  }
+  function trackTitle() { var t = $('roomTrackTitle'); return t ? t.textContent : ''; }
+  function estTime() { return yt.state === 1 ? yt.time + (Date.now() - yt.at) / 1000 : yt.time; }
+
+  function push(videoId) {
+    if (!fbRoom) return;
+    var vid = videoId || currentVid();
+    if (!vid) return;
+    S.call('syncPlayer', {
+      videoId: vid, isPlaying: !!appState.isPlaying, currentTime: estTime(), title: trackTitle()
+    }).catch(function () {});
+  }
+  function schedulePush() {
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(function () { if (Date.now() > remoteUntil) push(); }, 350);
+  }
+
+  var origPlay = window.playYouTubeTrack;
+  window.playYouTubeTrack = function (videoId) {
+    var res = origPlay.apply(this, arguments);
+    yt = { time: 0, at: Date.now(), state: -1, last: 1 };
+    if (fbRoom && Date.now() > remoteUntil) setTimeout(function () { push(videoId); }, 60);
+    return res;
+  };
+
+  var origToggle = window.togglePlayPause;
+  window.togglePlayPause = function () {
+    var t = estTime();
+    var res = origToggle.apply(this, arguments);
+    if (fbRoom && currentVid()) {
+      yt.time = t; yt.at = Date.now();
+      yt.state = appState.isPlaying ? 1 : 2;
+      yt.last = yt.state;
+      setTimeout(function () { push(); }, 60);
+    }
+    return res;
+  };
+
+  // Cambios hechos por otra persona de la sala
+  S.on('roomSync', function (d) {
+    if (!fbRoom || d.roomId !== fbRoom.code || !d.videoId) return;
+    remoteUntil = Date.now() + 2500;
+    var t = Math.max(0, d.targetTime || 0);
+
+    if (d.videoId !== appState.activeYouTubeId) {
+      playYouTubeTrack(d.videoId, d.title || 'M煤sica / Cine', '');
+      var f = frame();
+      if (f && t > 1) f.src = f.src + (f.src.indexOf('?') > -1 ? '&' : '?') + 'start=' + Math.floor(t);
+      yt = { time: t, at: Date.now(), state: d.isPlaying ? 1 : 2, last: d.isPlaying ? 1 : 2 };
+      if (!d.isPlaying) {
+        appState.isPlaying = false;
+        try { updatePlayButtons(); } catch (e) {}
+        setTimeout(function () { ytSend('pauseVideo'); }, 3500);
+      }
+      return;
+    }
+
+    if (!!d.isPlaying !== !!appState.isPlaying) {
+      appState.isPlaying = !!d.isPlaying;
+      window.__oneWantPlay = false;
+      try {
+        updatePlayButtons();
+        if (d.isPlaying) startYouTubeEngineBeat(); else stopYouTubeEngineBeat();
+      } catch (e) {}
+      ytSend(d.isPlaying ? 'playVideo' : 'pauseVideo');
+    }
+    if (Math.abs(estTime() - t) > 2.5) ytSend('seekTo', [t, true]);
+    yt.time = t; yt.at = Date.now();
+    yt.state = d.isPlaying ? 1 : 2; yt.last = yt.state;
+  });
+
+  // Cambios hechos por m铆 dentro del propio reproductor de YouTube (pausa, play, adelantar)
+  window.addEventListener('message', function (e) {
+    if (!fbRoom || !appState.activeYouTubeId) return;
+    if (!e.origin || e.origin.indexOf('youtube.com') < 0) return;
+    var d = e.data;
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch (_) { return; } }
+    if (!d) return;
+    var st = null, tm = null;
+    if (d.event === 'onStateChange') st = d.info;
+    else if (d.event === 'infoDelivery' && d.info) {
+      if (typeof d.info.playerState === 'number') st = d.info.playerState;
+      if (typeof d.info.currentTime === 'number') tm = d.info.currentTime;
+    } else return;
+
+    var now = Date.now();
+    var mineNow = now > remoteUntil;
+    if (tm !== null) {
+      var expected = yt.state === 1 ? yt.time + (now - yt.at) / 1000 : yt.time;
+      var jumped = yt.state !== -1 && Math.abs(tm - expected) > 3;
+      yt.time = tm; yt.at = now;
+      if (jumped && mineNow) schedulePush();
+    }
+    if (st !== null) {
+      yt.state = st;
+      if ((st === 1 || st === 2) && st !== yt.last) {
+        yt.last = st;
+        if (mineNow) schedulePush();
+      }
+    }
+  });
+
+  /* ---------------- Interfaz: buscar personas + unirse con c贸digo ---------------- */
+  function doSearch() {
+    var q = $('oneUserQ'), res = $('oneUserRes');
+    if (!q || !res) return;
+    var text = q.value.trim();
+    if (!text) { res.innerHTML = ''; return; }
+    res.innerHTML = '<div style="color:var(--text-muted);font-size:0.76rem;padding:6px 2px;">Buscando鈥�</div>';
+    ensure().then(function () {
+      return S.call('searchUsers', { q: text });
+    }).then(function (users) {
+      found = {};
+      if (!users || !users.length) {
+        res.innerHTML = '<div style="color:var(--text-muted);font-size:0.76rem;padding:6px 2px;">Sin resultados</div>';
+        return;
+      }
+      res.innerHTML = users.map(function (u) {
+        found[u.uid] = u;
+        var pal = paletteFor(u.uid);
+        var nm = u.name || u.username || 'Usuario';
+        var src = '';
+        try {
+          src = renderEngineVisualGraphic('AVATAR', {
+            width: 96, height: 96, c1: pal[0], c2: pal[1], active: true, label: nm.slice(0, 2).toUpperCase()
+          });
+        } catch (e) {}
+        return '<div class="dm-item" data-uid="' + esc(u.uid) + '">' +
+          '<img class="avatar-img" src="' + src + '" alt="">' +
+          '<div style="flex:1;min-width:0;">' +
+          '<div style="font-size:0.88rem;font-weight:700;">' + esc(nm) + '</div>' +
+          '<div style="font-size:0.72rem;color:var(--one-secondary);">' + (u.username ? '@' + esc(u.username) : '') + '</div>' +
+          '</div></div>';
+      }).join('');
+      Array.prototype.forEach.call(res.querySelectorAll('.dm-item'), function (el) {
+        el.onclick = function () {
+          var u = found[el.getAttribute('data-uid')];
+          if (!u) return;
+          var c = upsertContact(u);
+          q.value = ''; res.innerHTML = '';
+          refreshUi();
+          if (c) openDmThread(c.id);
+        };
+      });
+    }).catch(function (e) { res.innerHTML = ''; needLogin(e); });
+  }
+
+  function injectUi() {
+    var list = $('dmContactsList');
+    if (!list || $('oneSocialBar')) return;
+    var field = 'flex:1;min-width:0;background:rgba(255,255,255,0.08);border:1px solid var(--border-subtle);' +
+      'border-radius:12px;padding:10px 12px;color:#fff;font-size:0.85rem;outline:none;';
+    var bar = document.createElement('div');
+    bar.id = 'oneSocialBar';
+    bar.innerHTML =
+      '<div class="section-heading">Buscar personas</div>' +
+      '<div style="display:flex;gap:8px;margin-bottom:8px;">' +
+        '<input type="text" id="oneUserQ" placeholder="@usuario o nombre" autocapitalize="none" autocorrect="off" style="' + field + '">' +
+        '<button class="btn-primary" type="button" id="oneUserGo">Buscar</button>' +
+      '</div>' +
+      '<div id="oneUserRes" style="margin-bottom:10px;"></div>' +
+      '<div class="section-heading">Unirse a una sala</div>' +
+      '<div style="display:flex;gap:8px;margin-bottom:12px;">' +
+        '<input type="text" id="oneJoinCode" placeholder="C贸digo de sala" maxlength="12" autocapitalize="characters" autocorrect="off" style="' + field + '">' +
+        '<button class="btn-primary" type="button" id="oneJoinGo">Unirme</button>' +
+      '</div>';
+    var heading = list.previousElementSibling;
+    list.parentNode.insertBefore(bar, heading || list);
+    $('oneUserGo').onclick = doSearch;
+    $('oneUserQ').addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
+    $('oneJoinGo').onclick = function () { joinByCode($('oneJoinCode').value); $('oneJoinCode').value = ''; };
+    $('oneJoinCode').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { joinByCode(this.value); this.value = ''; }
+    });
+  }
+
+  injectUi();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', injectUi);
+})();
