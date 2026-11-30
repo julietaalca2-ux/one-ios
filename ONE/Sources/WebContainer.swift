@@ -133,6 +133,8 @@ struct WebContainer: UIViewRepresentable {
         // Puente de la lupa de la sala: abre la b煤squeda de YouTube dentro de la app
         config.userContentController.add(context.coordinator, name: "oneYtSearch")
         config.userContentController.add(context.coordinator, name: "oneBrowser")
+        // Vibración al ritmo (Taptic Engine)
+        config.userContentController.add(context.coordinator, name: "oneHaptic")
 
         if ytBackgroundEnabled {
             // Dentro del iframe de YouTube, la p谩gina siempre "se ve" como visible
@@ -281,6 +283,7 @@ struct WebContainer: UIViewRepresentable {
                 presentYouTubeSearch(query: q); return
             }
             if message.name == "oneBrowser" { presentBrowser(message.body); return }
+            if message.name == "oneHaptic" { handleHaptic(message); return }
             guard message.name == "oneNotif", let d = message.body as? [String: Any] else { return }
             let content = UNMutableNotificationContent()
             let title = (d["title"] as? String) ?? ""
@@ -433,6 +436,21 @@ struct WebContainer: UIViewRepresentable {
                   browserAllowedHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) })
             else { return nil }
             return url
+        }
+
+        // Vibración al ritmo: l = 1 suave, l = 2 media (golpe fuerte del compás)
+        private let hapticLight = UIImpactFeedbackGenerator(style: .light)
+        private let hapticMedium = UIImpactFeedbackGenerator(style: .medium)
+
+        private func handleHaptic(_ message: WKScriptMessage) {
+            let level = ((message.body as? [String: Any])?["l"] as? Int) ?? 1
+            if level >= 2 {
+                hapticMedium.impactOccurred()
+                hapticMedium.prepare()
+            } else {
+                hapticLight.impactOccurred()
+                hapticLight.prepare()
+            }
         }
 
         private func presentBrowser(_ body: Any) {
