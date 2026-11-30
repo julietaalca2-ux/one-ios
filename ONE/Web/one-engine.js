@@ -1,5 +1,6 @@
 /* ==========================================================================
-   ONE ENGINE v5.7 — iPhone bien detectado, color amplio P3 y brillo extra en gama alta
+   ONE ENGINE v5.8 — RESONANCIA DE SALA + partículas en GPU
+   (v5.7) iPhone bien detectado y a resolución Retina completa, color amplio P3 y brillo extra en gama alta
    (v5.6) Rendimiento: resolución dinámica, timestep fijo, lotes de dibujo
    + Estabilidad v5.5 (WebGL seguro, context-lost, boot guard)
    + Audio por Hz, Espectro Log, Flujo Espectral & BPM (v5.4)
@@ -100,6 +101,18 @@ class OneEngineCore {
       const requestedIdx = ONE_TIER_ORDER.indexOf(tierKey);
       const safeIdx = requestedIdx === -1 ? 0 : Math.min(requestedIdx, maxTierIdx);
       lockedPreset = ONE_TIER_PRESETS[ONE_TIER_ORDER[safeIdx]] || ONE_TIER_PRESETS.LOW;
+
+      // iPhone/iPad (pantalla Retina x3 y chip Apple): se aprovecha más resolución y detalle.
+      // Si el equipo no lo aguanta, la protección de cuadros baja la gama sola.
+      if (this.isIOS && lockedPreset.id === 'HIGH') {
+        lockedPreset = Object.freeze(Object.assign({}, lockedPreset, { dprCap: 3.0, particles: 90 }));
+      } else if (this.isIOS && lockedPreset.id === 'UPPER_MID') {
+        lockedPreset = Object.freeze(Object.assign({}, lockedPreset, { dprCap: 2.5, particles: 60 }));
+      }
+
+      this._gpuCount = ({ LOW: 300, MID: 700, UPPER_MID: 1500,
+                          HIGH: this.isIOS ? 3600 : 2600 })[lockedPreset.id] || 700;
+      if (this._ptBuf) this._buildGpuParticles(this._gpuCount);
 
       this.frameInterval = 1000 / lockedPreset.targetFps;
       this.lowFpsStreak = 0;
@@ -247,6 +260,14 @@ class OneEngineCore {
     this._phaseTs = 0;
     this.beatPhase = 0;
     this.bpm = 0;
+
+    // v5.8 RESONANCIA: ritmo, color y partículas calculados desde (videoId, posición del video).
+    // Todos los celulares de una sala ven EXACTAMENTE lo mismo al mismo tiempo, sin leer el audio.
+    this._res = { active: false, playing: false, videoId: '', base: 0, at: 0,
+                  bpm: 100, hue: 0, sa: 1, sb: 0, sc: 0, lastBeat: -1, lastPal: -1 };
+    this._ptProg = null;
+    this._ptN = 0;
+    this._gpuCount = 800;
 
     // 4. FÍSICA: CUERDA DE HOOKE (52 nodos acoplados)
     this.stringCount = 52;
@@ -767,7 +788,17 @@ class OneEngineCore {
         break;
       }
 
+      case 'RESONANCE': {
+        this._resUpdate(payload || {});
+        break;
+      }
+
       case 'MEDIA_SIGNAL': {
+        // En resonancia, la paleta la decide el video (igual para todos); solo manda 'force'
+        if (this._res.active && !payload.force && typeof payload.bass !== 'number' && !Array.isArray(payload.bins)) {
+          this._syncCssVariables();
+          break;
+        }
         if (payload.primary) {
           this.targetPrimary = this._hexToRgb(payload.primary);
           if (!payload.tertiary) {
@@ -827,6 +858,8 @@ class OneEngineCore {
 
       case 'IMPACT_FX': {
         const type = payload.type || 'RIPPLE';
+        // Los pulsos del temporizador local de la app se reemplazan por los de la resonancia
+        if (this._res.active && type === 'RIPPLE' && payload.fromNode === '1' && !payload.force) break;
         let nx = payload.x ?? 0.5;
         let ny = payload.y ?? this.springs.focusY.val;
 
@@ -981,6 +1014,290 @@ class OneEngineCore {
   /* ========================================================================
      SHADER WEBGL ESCALABLE POR GAMA (u_quality: 1..4)
      ======================================================================== */
+  /* ========================================================================
+     v5.8 RESONANCIA: señal determinista a partir del video y su posición
+     ======================================================================== */
+  _hslToRgb(h, sat, lig) {
+    h = ((h % 360) + 360) % 360;
+    const c = (1 - Math.abs(2 * lig - 1)) * sat;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = lig - c / 2;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; } else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+    return { r: (r + m) * 255, g: (g + m) * 255, b: (b + m) * 255 };
+  }
+
+  _resTime(now) {
+    const r = this._res;
+    return r.base + (r.playing ? (now - r.at) / 1000 : 0);
+  }
+
+  _resUpdate(p) {
+    const r = this._res;
+    if (p.active === false) { r.active = false; r.playing = false; return; }
+    const now = performance.now();
+    const vid = String(p.videoId || '');
+    if (vid && vid !== r.videoId) {
+      // FNV-1a: misma entrada => mismos números en cualquier celular
+      let h = 2166136261;
+      for (let i = 0; i < vid.length; i++) { h ^= vid.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+      r.videoId = vid;
+      r.bpm = 78 + (h % 58);
+      r.hue = (h >>> 8) % 360;
+      r.sa = 0.8 + ((h >>> 3) % 100) / 100;
+      r.sb = ((h >>> 11) % 628) / 100;
+      r.sc = ((h >>> 5) % 100) / 100;
+      r.lastBeat = -1;
+      r.lastPal = -1;
+      r.base = 0;
+      r.at = now;
+    }
+    const t = Math.max(0, Number(p.time) || 0);
+    const playing = !!p.playing;
+    const cur = this._resTime(now);
+    if (!r.active || playing !== r.playing || Math.abs(cur - t) > 1.0) r.base = t;
+    else r.base = cur + (t - cur) * 0.25;   // corrección suave, sin saltos
+    r.at = now;
+    r.playing = playing;
+    r.active = true;
+  }
+
+  // Valores del ritmo en la posición `pos` (segundos). Es una función pura.
+  _resSample(pos) {
+    const r = this._res;
+    const per = 60 / r.bpm;
+    const bp = pos / per;
+    const idx = Math.floor(bp);
+    const ph = bp - idx;
+    const bar = ((idx % 4) + 4) % 4;
+    const accent = bar === 0 ? 1 : (bar === 2 ? 0.82 : 0.66);
+    const kick = Math.exp(-ph * 5.2) * accent;
+    const hat = Math.exp(-(((bp * 2) % 1)) * 9);
+    const swell = 0.5 + 0.5 * Math.sin(pos * 0.35 * r.sa + r.sb);
+    return {
+      idx, ph, bar, accent, kick, hat, swell,
+      bass: 0.18 + 0.72 * kick,
+      mid: 0.16 + 0.28 * swell + 0.12 * kick,
+      treble: 0.12 + 0.22 * hat + 0.16 * Math.abs(Math.sin(pos * (1.3 + r.sc)))
+    };
+  }
+
+  _resApplyPalette(idx) {
+    const r = this._res;
+    const step = Math.floor(idx / 32);
+    if (step === r.lastPal) return;
+    r.lastPal = step;
+    const hue = r.hue + step * 28;
+    this.targetPrimary = this._hslToRgb(hue, 0.85, 0.60);
+    this.targetSecondary = this._hslToRgb(hue + 140, 0.90, 0.58);
+    this.targetTertiary = this._hslToRgb(hue + 65, 0.80, 0.62);
+    this._syncCssVariables();
+  }
+
+  _stepResonance(now) {
+    const r = this._res;
+    const pos = this._resTime(now);
+    const v = this._resSample(pos);
+    this.bass = v.bass;
+    this.mid = v.mid;
+    this.treble = v.treble;
+
+    const n = this.spectrum.length;
+    for (let i = 0; i < n; i++) {
+      const body = 0.10 + 0.50 * (0.5 + 0.5 * Math.sin(pos * (1.7 + 0.13 * i) + i * (0.6 + r.sc)));
+      const band = body * (0.35 + 0.65 * (i < n * 0.3 ? v.kick : v.hat * 0.6 + v.swell * 0.4));
+      this.spectrum[i] += (band - this.spectrum[i]) * 0.3;
+    }
+
+    this._resApplyPalette(v.idx);
+
+    if (v.idx !== r.lastBeat) {
+      const consecutive = r.lastBeat >= 0 && v.idx - r.lastBeat <= 2;
+      r.lastBeat = v.idx;
+      if (consecutive) {
+        this._registerBeat(0.55 + 0.45 * v.accent, now);
+        if (v.bar === 0) {
+          this.ripples.push({
+            x: this.width * 0.5,
+            y: this.springs.focusY.val * this.height,
+            r: 10,
+            maxR: Math.max(this.width, this.height) * 0.42,
+            alpha: 0.55
+          });
+        }
+      }
+    }
+  }
+
+  /* ========================================================================
+     v5.8 PARTÍCULAS EN GPU (sin estado: la posición sale de semilla + tiempo)
+     ======================================================================== */
+  _buildGpuParticles(n) {
+    const gl = this.gl;
+    if (!gl || !this._ptBuf) return;
+    // Generador con semilla fija: la partícula #i está en el mismo lugar en todos los celulares
+    let a = 0x0E1F2A3B;
+    const rnd = () => {
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const data = new Float32Array(n * 4);
+    for (let i = 0; i < data.length; i++) data[i] = rnd();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._ptBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    this._ptN = n;
+    if (this._quadBuf) gl.bindBuffer(gl.ARRAY_BUFFER, this._quadBuf);
+  }
+
+  _initGpuParticles(gl, prec) {
+    this._ptProg = null;
+    this._ptN = 0;
+    try {
+      const vs = `
+        attribute vec4 a_seed;
+        uniform float u_time;
+        uniform vec2 u_res;
+        uniform float u_bass;
+        uniform float u_beat;
+        uniform float u_focusY;
+        uniform float u_intensity;
+        uniform vec2 u_tilt;
+        uniform vec3 u_c1;
+        uniform vec3 u_c2;
+        uniform vec3 u_c3;
+        uniform float u_size;
+        uniform vec4 u_rip;
+        varying vec3 v_col;
+        varying float v_a;
+        void main() {
+          float asp = u_res.x / max(u_res.y, 1.0);
+          float z = 0.25 + 0.75 * a_seed.z;
+          float y = fract(a_seed.y + u_time * (0.012 + 0.035 * z));
+          float x = fract(a_seed.x + 0.06 * sin(u_time * 0.3 * z + a_seed.w * 6.2831) + 0.03 * sin(u_time * 0.17 + y * 6.0));
+          vec2 p = vec2(x, y);
+          vec2 c = vec2(0.5, 1.0 - u_focusY);
+          vec2 d = p - c;
+          d.x *= asp;
+          float r = length(d);
+          vec2 dir = d / max(r, 0.0001);
+          float push = (u_beat * 0.05 + u_bass * 0.03) / (0.25 + r);
+          p += vec2(dir.x / asp, dir.y) * push;
+          float ring = 0.0;
+          if (u_rip.w > 0.0) {
+            vec2 rd = p - u_rip.xy;
+            rd.x *= asp;
+            float rl = length(rd);
+            ring = smoothstep(0.09, 0.0, abs(rl - u_rip.z)) * u_rip.w;
+            vec2 rdir = rd / max(rl, 0.0001);
+            p += vec2(rdir.x / asp, rdir.y) * ring * 0.035;
+          }
+          p += vec2(u_tilt.x, -u_tilt.y) * 0.03 * z;
+          gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+          float tw = 0.6 + 0.4 * sin(u_time * (1.0 + a_seed.w * 2.0) + a_seed.x * 40.0);
+          v_a = (tw * (0.22 + 0.78 * z) + ring * 0.8) * smoothstep(0.0, 0.08, y) * smoothstep(1.0, 0.92, y) * u_intensity;
+          float m = a_seed.w;
+          v_col = m < 0.5 ? mix(u_c1, u_c2, m * 2.0) : mix(u_c2, u_c3, (m - 0.5) * 2.0);
+          gl_PointSize = (1.4 + 3.6 * z) * u_size * (1.0 + u_beat * 0.6 + ring * 0.8);
+        }
+      `;
+      const fs = `
+        precision mediump float;
+        varying vec3 v_col;
+        varying float v_a;
+        void main() {
+          float d = length(gl_PointCoord - vec2(0.5));
+          float a = smoothstep(0.5, 0.0, d);
+          a *= a;
+          gl_FragColor = vec4(v_col * a * v_a, a * v_a);
+        }
+      `;
+      const mk = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          console.error('ONE particulas: ' + (gl.getShaderInfoLog(sh) || 'error'));
+          return null;
+        }
+        return sh;
+      };
+      const v = mk(gl.VERTEX_SHADER, vs);
+      const f = mk(gl.FRAGMENT_SHADER, fs);
+      if (!v || !f) return;
+      const prog = gl.createProgram();
+      gl.attachShader(prog, v);
+      gl.attachShader(prog, f);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        console.error('ONE particulas enlace: ' + (gl.getProgramInfoLog(prog) || 'error'));
+        return;
+      }
+      const U = (n) => gl.getUniformLocation(prog, n);
+      this._ptU = {
+        time: U('u_time'), res: U('u_res'), bass: U('u_bass'), beat: U('u_beat'),
+        focusY: U('u_focusY'), intensity: U('u_intensity'), tilt: U('u_tilt'),
+        c1: U('u_c1'), c2: U('u_c2'), c3: U('u_c3'), size: U('u_size'), rip: U('u_rip')
+      };
+      this._ptSeedLoc = gl.getAttribLocation(prog, 'a_seed');
+      this._ptBuf = gl.createBuffer();
+      this._ptProg = prog;
+      this._buildGpuParticles(this._gpuCount || 800);
+    } catch (e) {
+      this._ptProg = null;
+      this._ptN = 0;
+    }
+  }
+
+  _ptTime(now) {
+    const r = this._res;
+    if (!r.active) return this.time;
+    if (r.playing) return this._resTime(now);
+    return r.base + (now - r.at) / 1000 * 0.12;
+  }
+
+  _renderGpuParticles(gl) {
+    const U = this._ptU;
+    const now = performance.now();
+    const sc = this.tier.glScale * this.drsScale;
+    gl.useProgram(this._ptProg);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._ptBuf);
+    gl.enableVertexAttribArray(this._ptSeedLoc);
+    gl.vertexAttribPointer(this._ptSeedLoc, 4, gl.FLOAT, false, 0, 0);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+
+    gl.uniform1f(U.time, this._ptTime(now));
+    gl.uniform2f(U.res, this.glCanvas.width, this.glCanvas.height);
+    gl.uniform1f(U.bass, this.bass);
+    gl.uniform1f(U.beat, this.beatPulse);
+    gl.uniform1f(U.focusY, this.springs.focusY.val);
+    gl.uniform1f(U.intensity, this.springs.intensity.val);
+    gl.uniform2f(U.tilt, this.tilt.x, this.tilt.y);
+    gl.uniform3f(U.c1, this.primary.r / 255, this.primary.g / 255, this.primary.b / 255);
+    gl.uniform3f(U.c2, this.secondary.r / 255, this.secondary.g / 255, this.secondary.b / 255);
+    gl.uniform3f(U.c3, this.tertiary.r / 255, this.tertiary.g / 255, this.tertiary.b / 255);
+    gl.uniform1f(U.size, Math.max(0.7, sc * 1.6));
+
+    const rp = this.ripples.length ? this.ripples[this.ripples.length - 1] : null;
+    if (rp && this.height > 0) {
+      gl.uniform4f(U.rip, rp.x / Math.max(this.width, 1), 1 - rp.y / Math.max(this.height, 1),
+        rp.r / Math.max(this.height, 1), Math.max(0, Math.min(1, rp.alpha)));
+    } else {
+      gl.uniform4f(U.rip, 0.5, 0.5, 0, 0);
+    }
+
+    gl.drawArrays(gl.POINTS, 0, this._ptN);
+
+    gl.disable(gl.BLEND);
+    gl.disableVertexAttribArray(this._ptSeedLoc);
+    gl.useProgram(this.glProgram);
+    if (this._quadBuf) gl.bindBuffer(gl.ARRAY_BUFFER, this._quadBuf);
+  }
+
   _glReady() {
     return !!(this.gl && this.glProgram && !this._glLost && !this.gl.isContextLost());
   }
@@ -1154,6 +1471,8 @@ class OneEngineCore {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
 
     const posLoc = gl.getAttribLocation(prog, 'a_pos');
+    this._quadBuf = buf;
+    this._posLoc = posLoc;
     gl.enableVertexAttribArray(posLoc);
     gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
 
@@ -1175,6 +1494,7 @@ class OneEngineCore {
       quality: gl.getUniformLocation(prog, 'u_quality'),
       sat: gl.getUniformLocation(prog, 'u_sat')
     };
+    this._initGpuParticles(gl, prec);
     return true;
   }
 
@@ -1483,7 +1803,9 @@ class OneEngineCore {
       !this._attachedMedia.ended &&
       this._attachedMedia.currentTime > 0;
 
-    if (this.analyser && this.freqData && !this._corsFallbackActive) {
+    if (this._res.active && this._res.playing) {
+      this._stepResonance(now);
+    } else if (this.analyser && this.freqData && !this._corsFallbackActive) {
       this.analyser.getByteFrequencyData(this.freqData);
       const d = this.freqData;
       const r = this._bandRanges;
@@ -1754,6 +2076,7 @@ class OneEngineCore {
 
   // Partículas agrupadas por color/opacidad: 1 fill por lote en vez de 1-2 por partícula
   _renderParticles(ctx, c1, c2) {
+    if (this._ptProg && this._ptN > 0 && this._glReady()) return;
     const parts = this.particles;
     const n = parts.length;
     const tiltX = this.tilt.x * 26;
@@ -1820,7 +2143,12 @@ class OneEngineCore {
     gl.uniform1f(this.uniforms.quality, this.tier.shaderLevel);
     gl.uniform1f(this.uniforms.sat, this._wideGamut ? 1.16 : 1.06);
 
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._quadBuf);
+    gl.enableVertexAttribArray(this._posLoc);
+    gl.vertexAttribPointer(this._posLoc, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    if (this._ptProg && this._ptN > 0) this._renderGpuParticles(gl);
   }
 
   _renderPhysicalString(ctx, w, baseY, c1, c2, alpha) {
