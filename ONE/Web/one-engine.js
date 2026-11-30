@@ -1,5 +1,6 @@
 /* ==========================================================================
-   ONE ENGINE v5.6 — Rendimiento: resolución dinámica, timestep fijo, lotes de dibujo
+   ONE ENGINE v5.7 — iPhone bien detectado, color amplio P3 y brillo extra en gama alta
+   (v5.6) Rendimiento: resolución dinámica, timestep fijo, lotes de dibujo
    + Estabilidad v5.5 (WebGL seguro, context-lost, boot guard)
    + Audio por Hz, Espectro Log, Flujo Espectral & BPM (v5.4)
    Locked Hardware Tiering, Media Cover, Anti-CORS & Physics
@@ -283,7 +284,12 @@ class OneEngineCore {
      ======================================================================== */
   mount(canvasId) {
     this.hudCanvas = document.getElementById(canvasId);
-    this.ctx = this.hudCanvas.getContext('2d');
+    // Color amplio (Display P3) en pantallas que lo soportan (iPhone, Android OLED); si no, sRGB normal
+    try {
+      this._wideGamut = !!(window.matchMedia && window.matchMedia('(color-gamut: p3)').matches);
+    } catch (e) { this._wideGamut = false; }
+    this.ctx = this.hudCanvas.getContext('2d', this._wideGamut ? { colorSpace: 'display-p3' } : undefined)
+      || this.hudCanvas.getContext('2d');
 
     this.glCanvas = document.createElement('canvas');
     this.glCanvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;';
@@ -367,6 +373,17 @@ class OneEngineCore {
       score += 0;
     } else {
       score += 2;
+    }
+
+    // iPhone/iPad: Safari oculta el modelo de la GPU ("Apple GPU") y no expone la RAM.
+    // Todo iPhone con WebGL actual rinde como gama alta de Android, así que se le suma puntaje.
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPhone|iPad|iPod/.test(ua) ||
+      (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+    this.isIOS = isIOS;
+    if (isIOS && /apple/.test(gpu)) {
+      score += 2;                                     // se suma a los 2 del "GPU desconocida"
+      if ((navigator.hardwareConcurrency || 0) >= 6) score += 1;
     }
 
     const ram = navigator.deviceMemory || 0;
@@ -981,6 +998,9 @@ class OneEngineCore {
       return false;
     }
     this.gl = gl;
+    try {
+      if (this._wideGamut && 'drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'display-p3';
+    } catch (e) {}
     if (gl.isContextLost()) {
       this._glLost = true;
       return false;
@@ -1014,6 +1034,7 @@ class OneEngineCore {
       uniform float u_touchForce;
       uniform vec2 u_tilt;
       uniform float u_quality;
+      uniform float u_sat;
 
       void main() {
         vec2 uv = gl_FragCoord.xy / u_res.xy;
@@ -1074,10 +1095,19 @@ class OneEngineCore {
           + col * (aura * 0.54 + core * 0.36 + shock) * u_intensity
           + u_c2 * touchGlow * 0.45;
 
+        if (u_quality >= 3.5) {
+          // Halo suave tipo "bloom" en gama alta
+          float halo = smoothstep(1.25, 0.15, d) * (0.10 + u_bass * 0.12);
+          finalCol += col * halo * u_intensity;
+        }
+
         if (u_quality >= 2.5) {
           float grain = (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.008;
           finalCol = max(vec3(0.0), finalCol + grain);
         }
+
+        float lum = dot(finalCol, vec3(0.299, 0.587, 0.114));
+        finalCol = max(vec3(0.0), mix(vec3(lum), finalCol, u_sat));
 
         gl_FragColor = vec4(finalCol, 1.0);
       }
@@ -1142,7 +1172,8 @@ class OneEngineCore {
       touch: gl.getUniformLocation(prog, 'u_touch'),
       touchForce: gl.getUniformLocation(prog, 'u_touchForce'),
       tilt: gl.getUniformLocation(prog, 'u_tilt'),
-      quality: gl.getUniformLocation(prog, 'u_quality')
+      quality: gl.getUniformLocation(prog, 'u_quality'),
+      sat: gl.getUniformLocation(prog, 'u_sat')
     };
     return true;
   }
@@ -1787,6 +1818,7 @@ class OneEngineCore {
     gl.uniform1f(this.uniforms.touchForce, this.touch.force);
     gl.uniform2f(this.uniforms.tilt, this.tilt.x, this.tilt.y);
     gl.uniform1f(this.uniforms.quality, this.tier.shaderLevel);
+    gl.uniform1f(this.uniforms.sat, this._wideGamut ? 1.16 : 1.06);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
