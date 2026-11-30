@@ -401,6 +401,39 @@
   }
   setInterval(catchUp, 400);
 
+  // VIBRACIÓN AL RITMO: golpes fuertes del compás (1 y 3), solo con la sala sonando y la app visible.
+  // Se apaga con OneHaptics.enable(false) y se recuerda en este teléfono.
+  var hapticOn = true;
+  try { if (localStorage.getItem('one_haptics') === '0') hapticOn = false; } catch (e) {}
+  window.OneHaptics = {
+    enable: function (v) { hapticOn = !!v; try { localStorage.setItem('one_haptics', hapticOn ? '1' : '0'); } catch (e) {} },
+    enabled: function () { return hapticOn; }
+  };
+  function hapticTick(level) {
+    try {
+      if (window.OneHaptic && window.OneHaptic.tick) window.OneHaptic.tick(level);
+      else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.oneHaptic) {
+        window.webkit.messageHandlers.oneHaptic.postMessage({ l: level });
+      }
+    } catch (e) {}
+  }
+  var hapticHooked = false;
+  var hapticTimer = setInterval(function () {
+    var eng = window.OneEngine;
+    if (!eng || typeof eng.on !== 'function') return;
+    clearInterval(hapticTimer);
+    if (hapticHooked) return;
+    hapticHooked = true;
+    eng.on('beat', function (b) {
+      if (!hapticOn || document.hidden) return;
+      var r = eng._res;
+      if (!r || !r.active || !r.playing) return;
+      var st = b && typeof b.bass === 'number' ? b.bass : 0;
+      if (st >= 0.99) hapticTick(2);        // tiempo 1 del compás
+      else if (st >= 0.9) hapticTick(1);    // tiempo 3
+    });
+  }, 500);
+
   // RESONANCIA: el motor visual dibuja según (video, segundo). Mismo video y mismo segundo => mismo efecto
   var resOn = false;
   setInterval(function () {
