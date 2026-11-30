@@ -401,6 +401,21 @@
   }
   setInterval(catchUp, 400);
 
+  // RESONANCIA: el motor visual dibuja según (video, segundo). Mismo video y mismo segundo => mismo efecto
+  var resOn = false;
+  setInterval(function () {
+    var eng = window.OneEngine;
+    if (!eng || typeof eng.dispatch !== 'function') return;
+    var vid = fbRoom ? currentVid() : null;
+    if (!vid) {
+      if (resOn) { resOn = false; try { eng.dispatch('RESONANCE', { active: false }); } catch (e) {} }
+      return;
+    }
+    resOn = true;
+    var playing = yt.state === 1 || (yt.state === -1 && !!appState.isPlaying);
+    try { eng.dispatch('RESONANCE', { active: true, videoId: vid, time: estTime(), playing: playing }); } catch (e) {}
+  }, 500);
+
   // Latido: mientras suena, el líder reenvía su posición cada 4 s para que el otro se corrija
   setInterval(function () {
     if (!fbRoom || !leader || !currentVid()) return;
